@@ -1,0 +1,195 @@
+import { Hono } from "hono";
+import { getCookie, setCookie, deleteCookie } from "hono/cookie";
+import { serveStatic } from "hono/bun";
+import { db, getSetting, setSetting, log, getLogs, listAccounts, getAccount } from "./db";
+import { encryptSecret } from "./crypto";
+import { startProxy } from "./proxy";
+import { state, ensureSvc, connectWarp, disconnectWarp, restartWarp, switchAccount, startScheduler, probe, submitRegistrationToken } from "./warp";
+import { runCfCheck, getCfCheck, startCfCheckScheduler } from "./cfcheck";
+
+const WEB_PORT = parseInt(process.env.WEB_PORT || "8080");
+const PROXY_PORT = parseInt(process.env.PROXY_PORT || "1080");
+const DIST = process.env.FRONTEND_DIST || new URL("../../frontend/dist", import.meta.url).pathname;
+
+const app = new Hono();
+
+// /healthz 免鉴权，供 Docker healthcheck
+app.get("/healthz", (c) => c.json({ ok: true, available: state.available, connected: state.connected }));
+
+// ---------- 鉴权 ----------
+const sessions = new Map<string, number>(); // token -> expiry
+let loginFails = 0;
+let lockUntil = 0;
+
+function hasPassword() { return !!getSetting("admin_password_hash"); }
+function authed(c: any) {
+  const t = getCookie(c, "session");
+  return !!t && (sessions.get(t) || 0) > Date.now();
+}
+function issueSession(c: any) {
+  const token = crypto.randomUUID() + crypto.randomUUID();
+  sessions.set(token, Date.now() + 7 * 24 * 3600 * 1000);
+  setCookie(c, "session", token, { httpOnly: true, path: "/", maxAge: 7 * 24 * 3600, sameSite: "Lax" });
+}
+
+app.get("/api/auth/state", (c) => c.json({ hasPassword: hasPassword(), loggedIn: authed(c) }));
+
+app.post("/api/auth/setup", async (c) => {
+  if (hasPassword()) return c.json({ error: "已设置密码" }, 400);
+  const { password } = await c.req.json().catch(() => ({}));
+  if (!password || password.length < 8) return c.json({ error: "密码最少 8 位" }, 400);
+  setSetting("admin_password_hash", await Bun.password.hash(password));
+  issueSession(c);
+  log("info", "管理员密码已设置");
+  return c.json({ ok: true });
+});
+
+app.post("/api/auth/login", async (c) => {
+  if (Date.now() < lockUntil) return c.json({ error: "失败次数过多，已锁定，请稍后再试" }, 429);
+  const { password } = await c.req.json().catch(() => ({}));
+  const hash = getSetting("admin_password_hash");
+  if (!hash) return c.json({ error: "尚未设置密码" }, 400);
+  if (password && await Bun.password.verify(password, hash)) {
+    loginFails = 0;
+    issueSession(c);
+    return c.json({ ok: true });
+  }
+  loginFails++;
+  if (loginFails >= 5) { lockUntil = Date.now() + 5 * 60 * 1000; loginFails = 0; log("warn", "登录失败 5 次，锁定 5 分钟"); }
+  return c.json({ error: "密码错误" }, 401);
+});
+
+app.post("/api/auth/logout", (c) => {
+  const t = getCookie(c, "session");
+  if (t) sessions.delete(t);
+  deleteCookie(c, "session", { path: "/" });
+  return c.json({ ok: true });
+});
+
+// 以下 API 全部需登录
+app.use("/api/*", async (c, next) => {
+  if (!authed(c)) return c.json({ error: "未登录" }, 401);
+  await next();
+});
+
+app.post("/api/auth/change-password", async (c) => {
+  const { oldPassword, newPassword } = await c.req.json().catch(() => ({}));
+  if (!newPassword || newPassword.length < 8) return c.json({ error: "新密码最少 8 位" }, 400);
+  if (!oldPassword || !(await Bun.password.verify(oldPassword, getSetting("admin_password_hash"))))
+    return c.json({ error: "旧密码错误" }, 401);
+  setSetting("admin_password_hash", await Bun.password.hash(newPassword));
+  log("info", "管理员密码已修改");
+  return c.json({ ok: true });
+});
+
+// ---------- 状态 ----------
+app.get("/api/status", async (c) => {
+  const acc = state.currentAccountId ? getAccount(state.currentAccountId) : null;
+  return c.json({
+    available: state.available, connected: state.connected, warpOn: state.warpOn,
+    exitIp: state.exitIp, currentAccount: acc ? { id: acc.id, name: acc.name, type: acc.type } : null,
+    uptimeSec: Math.floor((Date.now() - state.startedAt) / 1000),
+    lastProbeAt: state.lastProbeAt, lastProbeOk: state.lastProbeOk,
+    probeHistory: state.probeHistory, allFailed: state.allFailed, rssMb: state.rssMb,
+    cfCheck: getCfCheck(),
+  });
+});
+app.post("/api/status/probe", async (c) => c.json({ ok: await probe(), exitIp: state.exitIp, warpOn: state.warpOn }));
+
+// ---------- 账号 ----------
+function maskAccount(a: any) {
+  return { ...a, license_key: a.license_key ? "••••••" : "" };
+}
+app.get("/api/accounts", (c) => c.json(listAccounts().map(maskAccount)));
+app.post("/api/accounts", async (c) => {
+  const b = await c.req.json().catch(() => ({}));
+  if (!b.name || !["zero_trust", "consumer", "warp_plus"].includes(b.type))
+    return c.json({ error: "名称和类型必填" }, 400);
+  if (b.type === "zero_trust" && !b.team) return c.json({ error: "Zero Trust 需填团队名" }, 400);
+  const maxP = (db.query("SELECT COALESCE(MAX(priority),-1) AS m FROM accounts").get() as any).m;
+  const r = db.query("INSERT INTO accounts(name,type,team,email,license_key,enabled,priority) VALUES(?,?,?,?,?,1,?)")
+    .run(b.name, b.type, b.team || "", b.email || "", b.license_key ? await encryptSecret(b.license_key) : "", maxP + 1);
+  log("info", `添加账号: ${b.name} (${b.type})`);
+  return c.json({ ok: true, id: Number(r.lastInsertRowid) });
+});
+app.post("/api/accounts/:id/switch", async (c) => {
+  const ok = await switchAccount(parseInt(c.req.param("id")));
+  return c.json({ ok });
+});
+app.put("/api/accounts/:id", async (c) => {
+  const id = parseInt(c.req.param("id"));
+  const b = await c.req.json().catch(() => ({}));
+  const acc = getAccount(id);
+  if (!acc) return c.json({ error: "账号不存在" }, 404);
+  db.query("UPDATE accounts SET name=?,team=?,email=?,enabled=?,priority=? WHERE id=?")
+    .run(b.name ?? acc.name, b.team ?? acc.team, b.email ?? acc.email,
+         b.enabled !== undefined ? (b.enabled ? 1 : 0) : acc.enabled,
+         b.priority ?? acc.priority, id);
+  if (b.license_key) db.query("UPDATE accounts SET license_key=? WHERE id=?").run(await encryptSecret(b.license_key), id);
+  return c.json({ ok: true });
+});
+app.delete("/api/accounts/:id", (c) => {
+  db.query("DELETE FROM accounts WHERE id=?").run(parseInt(c.req.param("id")));
+  return c.json({ ok: true });
+});
+
+// ---------- WARP 控制 ----------
+app.post("/api/warp/restart", async (c) => c.json({ ok: await restartWarp() }));
+app.post("/api/warp/connect", async (c) => {
+  const acc = state.currentAccountId ? getAccount(state.currentAccountId) : listAccounts().find(a => a.enabled);
+  return c.json({ ok: await connectWarp(acc || undefined) });
+});
+app.post("/api/warp/disconnect", async (c) => { await disconnectWarp(); return c.json({ ok: true }); });
+app.post("/api/warp/registration-token", async (c) => {
+  const { tokenUrl } = await c.req.json().catch(() => ({}));
+  if (!tokenUrl || !String(tokenUrl).startsWith("com.cloudflare.warp://"))
+    return c.json({ error: "请粘贴 com.cloudflare.warp:// 开头的授权链接" }, 400);
+  return c.json({ ok: await submitRegistrationToken(String(tokenUrl).trim()) });
+});
+
+// ---------- 日志 / 设置 / CF 检查 ----------
+app.get("/api/logs", (c) => {
+  const limit = Math.min(parseInt(c.req.query("limit") || "200"), 1000);
+  return c.json(getLogs(limit));
+});
+app.get("/api/settings", (c) => c.json({
+  probe_interval_sec: getSetting("probe_interval_sec", "30"),
+  cf_account_id: getSetting("cf_account_id"),
+  cf_api_token_set: !!getSetting("cf_api_token"),
+}));
+app.put("/api/settings", async (c) => {
+  const b = await c.req.json().catch(() => ({}));
+  if (b.probe_interval_sec) setSetting("probe_interval_sec", String(b.probe_interval_sec));
+  if (b.cf_account_id !== undefined) setSetting("cf_account_id", b.cf_account_id);
+  if (b.cf_api_token) setSetting("cf_api_token", await encryptSecret(b.cf_api_token));
+  if (b.cf_api_token || b.cf_account_id !== undefined) runCfCheck().catch(() => {});
+  return c.json({ ok: true });
+});
+app.post("/api/cf-check", async (c) => c.json(await runCfCheck()));
+
+// ---------- 静态托管 Vue3 产物 ----------
+app.use("/*", serveStatic({ root: DIST }));
+app.get("*", async (c) => {
+  const f = Bun.file(`${DIST}/index.html`);
+  if (await f.exists()) return c.html(await f.text());
+  return c.text("前端未构建", 404);
+});
+
+// ---------- 启动 ----------
+if (process.argv.includes("--healthcheck")) {
+  try {
+    const r = await fetch(`http://127.0.0.1:${WEB_PORT}/healthz`);
+    process.exit(r.ok ? 0 : 1);
+  } catch { process.exit(1); }
+}
+startProxy(PROXY_PORT);
+await ensureSvc();
+const savedId = parseInt(getSetting("current_account_id", "0"));
+if (savedId) state.currentAccountId = savedId;
+const first = (savedId && getAccount(savedId)) || listAccounts().find(a => a.enabled);
+if (state.available && first) connectWarp(first).catch(() => {});
+startScheduler();
+startCfCheckScheduler();
+log("info", `warp-node 启动: web=${WEB_PORT} proxy=${PROXY_PORT}`);
+
+export default { port: WEB_PORT, hostname: "0.0.0.0", fetch: app.fetch };

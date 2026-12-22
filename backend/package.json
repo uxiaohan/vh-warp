@@ -1,0 +1,6 @@
+{
+  "name": "warp-node-backend",
+  "type": "module",
+  "scripts": { "start": "bun run src/index.ts" },
+  "dependencies": { "hono": "^4.6.0" }
+}

@@ -1,0 +1,39 @@
+services:
+  warp-node:
+    build: .
+    image: warp-node:latest
+    container_name: warp-node
+    restart: always
+    # bridge 网络（禁止 host），只暴露代理与 Web 两个端口
+    ports:
+      - "1080:1080"
+      - "8080:8080"
+    cap_add:
+      - NET_ADMIN
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    sysctls:
+      - net.ipv6.conf.all.disable_ipv6=0
+      - net.ipv4.conf.all.src_valid_mark=1
+    environment:
+      # 示例：默认 Zero Trust 团队名（账号在 Web 页面添加管理）
+      - TEAMS_NAME=uxiaohan
+    volumes:
+      - ./data:/data
+      # 持久化 WARP 注册状态，容器重建后不用重新走浏览器授权
+      - ./data/warp:/var/lib/cloudflare-warp
+    # 官方要求无桌面环境最低 1GB RAM，256m 会 OOM 杀 warp-svc
+    mem_limit: 1g
+    memswap_limit: 1g
+    pids_limit: 300
+    healthcheck:
+      test: ["CMD", "/app/warp-node", "--healthcheck"]
+      interval: 60s
+      timeout: 15s
+      retries: 3
+      start_period: 60s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
