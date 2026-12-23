@@ -112,7 +112,6 @@ async function checkAuth() {
     if (!s.hasPassword) { authMode.value = 'setup'; view.value = 'auth' }
     else if (!s.loggedIn) { authMode.value = 'login'; view.value = 'auth' }
     else { view.value = 'status'; refresh() }
-    nextTick(moveSegInd)
   } catch (e) { toast(e.message, '', 'error') }
 }
 async function submitAuth() {
@@ -138,7 +137,6 @@ function logout() {
     onOk: async () => {
       try { await api('/api/auth/logout', { method: 'POST' }) } catch {}
       view.value = 'auth'; authMode.value = 'login'; password.value = ''
-      nextTick(moveSegInd)
       toast('已退出登录', '', 'info')
     } })
 }
@@ -470,18 +468,6 @@ async function changePwd() {
   })
 }
 
-/* segmented 指示器 */
-const segInd = ref(null), segRoot = ref(null)
-function moveSegInd() {
-  const root = segRoot.value, ind = segInd.value
-  if (!root || !ind) return
-  const btn = root.querySelector('button.active') || root.querySelector('button')
-  if (!btn) return
-  ind.style.left = btn.offsetLeft + 'px'
-  ind.style.width = btn.offsetWidth + 'px'
-}
-function setAuthMode(m) { authMode.value = m; nextTick(moveSegInd) }
-
 /* Dock 放大 */
 function dockMove(e) {
   e.currentTarget.querySelectorAll('.dock-btn svg').forEach(ic => {
@@ -505,7 +491,6 @@ onMounted(() => {
   darkMq?.addEventListener?.('change', applyTheme)
   document.addEventListener('click', onDocClick)
   document.addEventListener('keydown', onKey)
-  window.addEventListener('resize', moveSegInd)
   checkAuth()
   timer = setInterval(() => { if (!['auth', 'loading'].includes(view.value)) refresh() }, 5000)
   tickTimer = setInterval(() => { now.value = Date.now() }, 1000)
@@ -514,7 +499,6 @@ onUnmounted(() => {
   clearInterval(timer); clearInterval(tickTimer)
   document.removeEventListener('click', onDocClick)
   document.removeEventListener('keydown', onKey)
-  window.removeEventListener('resize', moveSegInd)
 })
 </script>
 
@@ -528,11 +512,6 @@ onUnmounted(() => {
       <h1>Vh-Warp 管理台</h1>
       <p class="sub">{{ view === 'loading' ? '加载中…' : authMode === 'setup' ? '首次访问，请设置管理员密码后进入管理台。' : '登录后管理你的 WARP 局域网代理节点。' }}</p>
 
-      <div class="segmented" ref="segRoot" role="tablist" aria-label="登录方式">
-        <span class="seg-ind" ref="segInd"></span>
-        <button type="button" :class="{ active: authMode === 'login' }" @click="setAuthMode('login')">登录</button>
-        <button type="button" :class="{ active: authMode === 'setup' }" @click="setAuthMode('setup')">首次设密</button>
-      </div>
 
       <form class="auth-form" :key="authMode" @submit.prevent="submitAuth">
         <div class="field">
@@ -1142,15 +1121,6 @@ svg{display:block;flex:none}
 :root[data-theme="dark"] .switch .knob{background:#fafafa}
 @media (prefers-color-scheme:dark){:root:not([data-theme="light"]) .switch .knob{background:#fafafa}}
 
-/* segmented */
-.segmented{position:relative;display:flex;padding:4px;border-radius:999px;background:var(--bg2);border:1px solid var(--line)}
-.segmented .seg-ind{position:absolute;top:4px;bottom:4px;border-radius:999px;background:var(--card);box-shadow:var(--shadow);
-  transition:left .35s var(--spring),width .35s var(--spring)}
-.segmented button{position:relative;z-index:1;flex:1;height:36px;padding:0 16px;border-radius:999px;font-size:13.5px;font-weight:550;color:var(--ink2);
-  display:flex;align-items:center;justify-content:center;gap:7px;transition:color .25s var(--ease),transform .15s}
-.segmented button:active{transform:scale(.96)}
-.segmented button.active{color:var(--ink)}
-.segmented button svg{width:15px;height:15px}
 
 /* chips */
 .chip{height:34px;padding:0 14px;border-radius:999px;border:1px solid var(--line);background:var(--card);
@@ -1210,7 +1180,7 @@ svg{display:block;flex:none}
 .logo-mark svg{width:28px;height:28px}
 .auth-card h1{font-size:27px;font-weight:680;letter-spacing:-.03em;margin-top:20px}
 .auth-card .sub{color:var(--ink2);font-size:14px;margin-top:6px}
-.auth-card .segmented{margin:26px 0 22px}
+.auth-form{margin-top:26px}
 .auth-form{display:flex;flex-direction:column;gap:16px}
 .auth-form .btn-primary{height:48px;font-size:15px;margin-top:4px;width:100%}
 .swap{animation:swap .4s var(--ease) both}
