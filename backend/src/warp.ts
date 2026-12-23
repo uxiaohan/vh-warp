@@ -21,7 +21,13 @@ export interface WarpState {
   startedAt: number;
   lastProbeAt: string;
   lastProbeOk: boolean;
-  probeHistory: { at: string; ok: boolean }[];
+  probeHistory: { at: string; ok: boolean; ms: number | null }[];
+  colo: string; // trace colo，如 LAX
+  loc: string; // trace loc，如 US
+  gateway: string; // trace gateway: on/off
+  connectedSince: number | null; // 隧道建立时间戳，运行时长由此算
+  autoRecoveries: number; // 调度自动恢复次数
+  traffic: { downBps: number; upBps: number } | null; // /proc/net/dev 采样速率，拿不到为 null
   failStreak: number;
   allFailed: boolean;
   rssMb: number;
@@ -34,6 +40,7 @@ export const state: WarpState = {
   currentAccountId: null, startedAt: Date.now(),
   lastProbeAt: "", lastProbeOk: false, probeHistory: [], failStreak: 0, allFailed: false,
   rssMb: 0, probeMs: 0, pendingAccountId: null,
+  colo: "", loc: "", gateway: "", connectedSince: null, autoRecoveries: 0, traffic: null,
 };
 
 let svcProc: any = null;
@@ -197,9 +204,10 @@ export async function connectWarp(acc?: Account, forceRegister = false): Promise
 }
 
 export async function disconnectWarp() {
+  state.connected = false; state.warpOn = false; state.warpValue = "";
+  state.connectedSince = null;
   if (!state.available) return;
   await warpCli(["disconnect"], 15000);
-  state.connected = false; state.warpOn = false; state.warpValue = "";
   log("info", "warp 已断开");
 }
 
@@ -253,20 +261,24 @@ export async function switchAccount(id: number, force = false): Promise<boolean>
 // 2) HTTPS trace 多目标任一 warp=on/plus 即过（全局模式下进程直连即走隧道，HTTPS 不跳转不易劫持）
 // 3) Connected 且能拿到出口 IP（trace ip 字段或 ipify）视为通，日志记录 warp 实际值
 // 4) SOCKS5 走 61111 连目标 443 成功，验证代理端口转发
-export interface ProbeDetail { target: string; status: number; warp: string; ip: string; error: string }
+export interface ProbeDetail { target: string; status: number; warp: string; ip: string; error: string; colo: string; loc: string; gateway: string; ms: number | null }
 
 async function httpsTrace(url: string): Promise<ProbeDetail> {
+  const t0 = Date.now();
   try {
     const r = await fetch(url, { signal: AbortSignal.timeout(8000), headers: { "user-agent": "vh-warp-probe" } });
     const text = await r.text();
-    const warp = (text.match(/^warp=\s*(\S+)/mi)?.[1] || "").toLowerCase(); // on=免费 plus=ZT/WARP+ off=未走隧道
-    const ip = text.match(/^ip=\s*(\S+)/mi)?.[1] || "";
-    log("info", `探活 ${url} -> HTTP ${r.status} warp=${warp || "无"} ip=${ip || "无"}`);
-    return { target: url, status: r.status, warp, ip, error: "" };
+    const field = (k: string) => (text.match(new RegExp(`^${k}=\\s*(\\S+)`, "mi"))?.[1] || "");
+    const warp = field("warp").toLowerCase(); // on=免费 plus=ZT/WARP+ off=未走隧道
+    const ip = field("ip");
+    const colo = field("colo"), loc = field("loc"), gateway = field("gateway").toLowerCase();
+    const ms = Date.now() - t0;
+    log("info", `探活 ${url} -> HTTP ${r.status} warp=${warp || "无"} ip=${ip || "无"} colo=${colo || "无"} loc=${loc || "无"} ${ms}ms`);
+    return { target: url, status: r.status, warp, ip, error: "", colo, loc, gateway, ms };
   } catch (e: any) {
     const error = String(e?.message || e).slice(0, 120);
     log("warn", `探活 ${url} -> 失败 ${error}`);
-    return { target: url, status: 0, warp: "", ip: "", error };
+    return { target: url, status: 0, warp: "", ip: "", error, colo: "", loc: "", gateway: "", ms: null };
   }
 }
 
@@ -371,6 +383,7 @@ export async function probe(): Promise<boolean> {
   let warpOn = false;
   let exitIp = "";
   let warpSeen = "";
+  let colo = "", loc = "", gateway = "", traceMs: number | null = null;
   for (const url of [
     "https://1.1.1.1/cdn-cgi/trace",
     "https://one.one.one.one/cdn-cgi/trace",
@@ -379,6 +392,10 @@ export async function probe(): Promise<boolean> {
     const d = await httpsTrace(url);
     if (d.warp) warpSeen = d.warp;
     if (d.ip && !exitIp) exitIp = d.ip;
+    if (d.colo && !colo) colo = d.colo;
+    if (d.loc && !loc) loc = d.loc;
+    if (d.gateway && !gateway) gateway = d.gateway;
+    if (d.ms !== null && traceMs === null && (d.warp === "on" || d.warp === "plus" || d.ip)) traceMs = d.ms;
     if (d.warp === "on" || d.warp === "plus") { warpOn = true; break; }
     if (exitIp && tunnelUp) break; // 已有出口IP+Connected，不再逐个等超时
   }
@@ -390,16 +407,25 @@ export async function probe(): Promise<boolean> {
   const ok = state.available
     ? tunnelUp && (warpOn || !!exitIp)
     : false;
-  state.probeMs = Date.now() - t0;
+  state.probeMs = traceMs ?? 0; // 延迟 = trace 请求耗时；整轮探活耗时见日志
   state.warpOn = warpOn;
   state.warpValue = warpSeen;
   if (exitIp) state.exitIp = exitIp;
+  if (colo) state.colo = colo;
+  if (loc) state.loc = loc;
+  if (gateway) state.gateway = gateway;
   state.connected = ok;
+  if (ok) {
+    // 探活成功立即清横幅，不等调度下一轮
+    state.allFailed = false;
+    state.failStreak = 0;
+    if (!state.connectedSince) state.connectedSince = Date.now();
+  }
   state.lastProbeAt = new Date().toISOString();
   state.lastProbeOk = ok;
-  state.probeHistory.push({ at: state.lastProbeAt, ok });
+  state.probeHistory.push({ at: state.lastProbeAt, ok, ms: ok ? traceMs : null });
   if (state.probeHistory.length > 50) state.probeHistory.shift();
-  log(ok ? "info" : "warn", `探活结论 ${ok ? "通" : "未通"}: Connected=${tunnelUp} warp=${warpSeen || "无"} ip=${exitIp || "无"} socks=${socks.ok} ${state.probeMs}ms`);
+  log(ok ? "info" : "warn", `探活结论 ${ok ? "通" : "未通"}: Connected=${tunnelUp} warp=${warpSeen || "无"} ip=${exitIp || "无"} colo=${state.colo || "无"} socks=${socks.ok} 延迟=${traceMs ?? "无"}ms 整轮=${Date.now() - t0}ms`);
   return ok;
 }
 
@@ -435,6 +461,7 @@ export function startScheduler() {
       if (state.failStreak <= 3) {
         if (Date.now() - lastReconnectAt < 5 * 60 * 1000) { log("warn", "重连冷却中（5 分钟内只重连一次）"); return; }
         lastReconnectAt = Date.now();
+        state.autoRecoveries++;
         log("info", "尝试重连 warp");
         await disconnectWarp();
         await connectWarp();
@@ -444,6 +471,7 @@ export function startScheduler() {
         const next = accounts[(idx + 1) % Math.max(accounts.length, 1)];
         state.failStreak = 0;
         if (next && next.id !== state.currentAccountId) {
+          state.autoRecoveries++;
           log("warn", `容灾切换到账号: ${next.name}`);
           await switchAccount(next.id);
         } else {
@@ -551,4 +579,68 @@ export async function teamCheck(acc: Account): Promise<{ ok: boolean; checkedAt:
     hint: globalMode ? "" : "为本节点建专用 Device profile，Service mode 选 Gateway with WARP，禁用 Local proxy",
   });
   return { ok: items.every(i => i.ok !== false), checkedAt: new Date().toISOString(), items };
+}
+
+// ---------- 实时流量：/proc/net/dev 两次采样算速率 ----------
+// 有 WARP 虚拟网卡时只算它（否则与物理网卡重复计数）；没有则汇总非 lo 网卡。
+function readNetDev(): { rx: number; tx: number } | null {
+  try {
+    const text = readFileSync("/proc/net/dev", "utf8");
+    const ifaces: { name: string; rx: number; tx: number }[] = [];
+    for (const line of text.split("\n").slice(2)) {
+      const m = line.match(/^\s*([^:]+):\s*(.*)$/);
+      if (!m) continue;
+      const nums = m[2].trim().split(/\s+/).map(Number);
+      if (nums.length < 9 || nums.some(isNaN)) continue;
+      ifaces.push({ name: m[1].trim(), rx: nums[0], tx: nums[8] });
+    }
+    if (!ifaces.length) return null;
+    const warp = ifaces.filter(i => /warp|cloudflare/i.test(i.name));
+    const pick = warp.length ? warp : ifaces.filter(i => i.name !== "lo");
+    if (!pick.length) return null;
+    return { rx: pick.reduce((a, i) => a + i.rx, 0), tx: pick.reduce((a, i) => a + i.tx, 0) };
+  } catch { return null; }
+}
+let lastNetSample: { t: number; rx: number; tx: number } | null = null;
+export function sampleTraffic() {
+  const cur = readNetDev();
+  if (!cur) { state.traffic = null; lastNetSample = null; return; }
+  const now = Date.now();
+  if (lastNetSample && now > lastNetSample.t) {
+    const dt = (now - lastNetSample.t) / 1000;
+    const down = (cur.rx - lastNetSample.rx) / dt;
+    const up = (cur.tx - lastNetSample.tx) / dt;
+    // 计数器回绕/网卡重建时会出现负数，丢弃这一拍
+    state.traffic = down >= 0 && up >= 0 ? { downBps: Math.round(down), upBps: Math.round(up) } : null;
+  }
+  lastNetSample = { t: now, rx: cur.rx, tx: cur.tx };
+}
+let trafficTimer: any = null;
+export function startTrafficSampler() {
+  if (trafficTimer) return;
+  sampleTraffic();
+  trafficTimer = setInterval(sampleTraffic, 2000);
+}
+
+// warp-svc pid：优先本进程拉起的子进程，否则 pgrep
+export async function warpSvcPid(): Promise<number | null> {
+  if (svcProc?.pid) return svcProc.pid;
+  const r = await run(["pgrep", "-x", "warp-svc"], 5000).catch(() => ({ code: -1, out: "" }));
+  const pid = parseInt((r.out || "").split("\n")[0]);
+  return Number.isFinite(pid) && pid > 0 ? pid : null;
+}
+
+// 探活统计：平均 / 抖动（相邻成功样本差的平均）/ 丢包率
+export function probeStats() {
+  const hist = state.probeHistory;
+  const okMs = hist.filter(h => h.ok && h.ms !== null).map(h => h.ms as number);
+  const avgMs = okMs.length ? Math.round(okMs.reduce((a, b) => a + b, 0) / okMs.length) : null;
+  let jitterMs: number | null = null;
+  if (okMs.length >= 2) {
+    let sum = 0;
+    for (let i = 1; i < okMs.length; i++) sum += Math.abs(okMs[i] - okMs[i - 1]);
+    jitterMs = Math.round(sum / (okMs.length - 1));
+  }
+  const lossPct = hist.length ? Math.round(hist.filter(h => !h.ok).length / hist.length * 100) : null;
+  return { avgMs, jitterMs, lossPct, samples: hist.length };
 }

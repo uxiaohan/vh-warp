@@ -1,10 +1,10 @@
 import { Hono } from "hono";
 import { getCookie, setCookie, deleteCookie } from "hono/cookie";
 import { serveStatic } from "hono/bun";
-import { db, getSetting, setSetting, log, getLogs, listAccounts, getAccount } from "./db";
+import { db, getSetting, setSetting, log, getLogs, clearLogs, listAccounts, getAccount } from "./db";
 import { encryptSecret } from "./crypto";
 import { startProxy } from "./proxy";
-import { state, ensureSvc, checkResolvConf, connectWarp, disconnectWarp, restartWarp, switchAccount, startScheduler, probe, submitRegistrationToken, activateAccount, teamCheck } from "./warp";
+import { state, ensureSvc, checkResolvConf, connectWarp, disconnectWarp, restartWarp, switchAccount, startScheduler, probe, submitRegistrationToken, activateAccount, teamCheck, startTrafficSampler, warpSvcPid, probeStats } from "./warp";
 
 const WEB_PORT = parseInt(process.env.WEB_PORT || "61116");
 const PROXY_PORT = parseInt(process.env.PROXY_PORT || "61111");
@@ -31,7 +31,7 @@ function issueSession(c: any) {
   setCookie(c, "session", token, { httpOnly: true, path: "/", maxAge: 7 * 24 * 3600, sameSite: "Lax" });
 }
 
-app.get("/api/auth/state", (c) => c.json({ hasPassword: hasPassword(), loggedIn: authed(c) }));
+app.get("/api/auth/state", (c) => c.json({ hasPassword: hasPassword(), loggedIn: authed(c), webPort: WEB_PORT, proxyPort: PROXY_PORT }));
 
 app.post("/api/auth/setup", async (c) => {
   if (hasPassword()) return c.json({ error: "已设置密码" }, 400);
@@ -86,10 +86,21 @@ app.get("/api/status", async (c) => {
   const acc = state.currentAccountId ? getAccount(state.currentAccountId) : null;
   return c.json({
     available: state.available, connected: state.connected, warpOn: state.warpOn, warpValue: state.warpValue,
-    exitIp: state.exitIp, currentAccount: acc ? { id: acc.id, name: acc.name, type: acc.type } : null,
-    uptimeSec: Math.floor((Date.now() - state.startedAt) / 1000),
+    exitIp: state.exitIp, colo: state.colo, loc: state.loc, gateway: state.gateway,
+    currentAccount: acc ? { id: acc.id, name: acc.name, type: acc.type, team: acc.team } : null,
+    // 运行时长 = 隧道建立起；未连接为 0
+    connectedSince: state.connectedSince,
+    uptimeSec: state.connected && state.connectedSince ? Math.floor((Date.now() - state.connectedSince) / 1000) : 0,
+    processUptimeSec: Math.floor((Date.now() - state.startedAt) / 1000),
+    autoRecoveries: state.autoRecoveries,
+    traffic: state.traffic, // { downBps, upBps } | null（拿不到显示 —）
+    warpSvcPid: await warpSvcPid(),
+    arch: `${process.platform}/${process.arch}`, platform: process.platform, cpuArch: process.arch,
     lastProbeAt: state.lastProbeAt, lastProbeOk: state.lastProbeOk,
-    probeHistory: state.probeHistory, allFailed: state.allFailed, rssMb: state.rssMb,
+    probeHistory: state.probeHistory, probeStats: probeStats(),
+    // 横幅修复：已连通时强制不报 allFailed
+    allFailed: state.connected && state.warpOn ? false : state.allFailed,
+    rssMb: state.rssMb,
     probeMs: state.probeMs, pendingAccountId: state.pendingAccountId,
     webPort: WEB_PORT, proxyPort: PROXY_PORT,
   });
@@ -117,9 +128,14 @@ app.post("/api/accounts/:id/team-check", async (c) => {
 });
 app.post("/api/accounts", async (c) => {
   const b = await c.req.json().catch(() => ({}));
-  if (!b.name || !["zero_trust", "consumer", "warp_plus"].includes(b.type))
-    return c.json({ error: "名称和类型必填" }, 400);
+  if (!["zero_trust", "consumer", "warp_plus"].includes(b.type))
+    return c.json({ error: "类型必填" }, 400);
   if (b.type === "zero_trust" && !b.team) return c.json({ error: "Zero Trust 需填团队名" }, 400);
+  // 名称可选，留空自动命名
+  if (!String(b.name || "").trim()) {
+    b.name = b.type === "zero_trust" ? `${String(b.team).replace(/\.cloudflareaccess\.com$/i, "")} · Zero Trust`
+      : b.type === "warp_plus" ? "WARP+ 账号" : "普通免费账号";
+  }
   const maxP = (db.query("SELECT COALESCE(MAX(priority),-1) AS m FROM accounts").get() as any).m;
   const r = db.query("INSERT INTO accounts(name,type,team,license_key,enabled,priority) VALUES(?,?,?,?,1,?)")
     .run(b.name, b.type, b.team || "", b.license_key ? await encryptSecret(b.license_key) : "", maxP + 1);
@@ -173,6 +189,7 @@ app.get("/api/logs", (c) => {
   const limit = Math.min(parseInt(c.req.query("limit") || "200"), 1000);
   return c.json(getLogs(limit));
 });
+app.post("/api/logs/clear", (c) => { clearLogs(); log("info", "日志已清空"); return c.json({ ok: true }); });
 
 app.all("/api/*", (c) => c.json({ error: "接口不存在" }, 404));
 
@@ -205,6 +222,7 @@ if (pendingId) state.pendingAccountId = pendingId;
 const first = (savedId && getAccount(savedId)) || listAccounts().find(a => a.enabled);
 if (state.available && first) connectWarp(first).catch(() => {});
 startScheduler();
+startTrafficSampler();
 log("info", `vh-warp 启动: web=${WEB_PORT} proxy=${PROXY_PORT}`);
 
 export default { port: WEB_PORT, hostname: "0.0.0.0", fetch: app.fetch };

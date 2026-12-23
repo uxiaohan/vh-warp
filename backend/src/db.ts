@@ -64,6 +64,10 @@ export function log(level: string, message: string) {
 export function getLogs(limit = 200): LogEntry[] {
   return ring.slice(-Math.min(limit, RING_MAX));
 }
+export function clearLogs() {
+  ring.length = 0;
+  try { db.query("DELETE FROM logs").run(); } catch {}
+}
 
 export interface Account {
   id: number; name: string; type: string; team: string; email: string;
