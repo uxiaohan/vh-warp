@@ -55,11 +55,12 @@ const enrollToken = ref('')
 const pwdForm = ref({ oldPassword: '', newPassword: '' })
 const logFilter = ref('all'), logQuery = ref('')
 const busy = ref(false)
-const loading = ref(null) // { text } 全屏遮罩，防重复点击
+const loading = ref(null) // { key, text } 被点击按钮 loading，其他按钮同步禁用
 let loadingCount = 0, loadingStart = 0, timer = null
-async function withLoading(text, fn) {
-  if (loadingCount === 0) { loading.value = { text }; loadingStart = Date.now() }
-  else if (loading.value) loading.value.text = text
+const btnText = (key, label) => loading.value?.key === key ? loading.value.text : label
+async function withLoading(key, text, fn) {
+  if (loadingCount === 0) { loading.value = { key, text }; loadingStart = Date.now() }
+  else if (loading.value) { loading.value.key = key; loading.value.text = text }
   loadingCount++; busy.value = true
   try { return await fn() }
   finally {
@@ -109,9 +110,9 @@ async function refresh() {
   } catch {}
 }
 function go(v) { view.value = v; refresh() }
-async function act(path, method = 'POST', body, okText, loadingText = '正在处理…') {
+async function act(path, method = 'POST', body, okText, loadingText = '处理中…', key = path) {
   if (loading.value) return
-  return withLoading(loadingText, async () => {
+  return withLoading(key, loadingText, async () => {
     try {
       const r = await api(path, { method, body: body ? JSON.stringify(body) : undefined })
       if (r.ok === false) toast(r.error || '操作未成功，查看日志', 'error')
@@ -128,7 +129,7 @@ async function addAccount() {
   // 同步打开空白标签，避免弹窗拦截；拿到授权链接后跳转
   if (loading.value) return
   const tab = form.value.type === 'zero_trust' ? window.open('about:blank', '_blank') : null
-  return withLoading('正在添加账号…', async () => {
+  return withLoading('add', '添加中…', async () => {
   try {
     const r = await api('/api/accounts', { method: 'POST', body: JSON.stringify(form.value) })
     const name = form.value.name
@@ -148,7 +149,7 @@ async function addAccount() {
 async function switchTo(a) {
   if (loading.value) return
   const tab = a.type === 'zero_trust' ? window.open('about:blank', '_blank') : null
-  return withLoading(`正在切换到 ${a.name}…`, async () => {
+  return withLoading('switch-' + a.id, '切换中…', async () => {
   try {
     const r = await api(`/api/accounts/${a.id}/switch`, { method: 'POST' })
     if (r.needsAuth) {
@@ -167,7 +168,7 @@ async function submitCallback() {
   const v = enrollToken.value.trim()
   if (!v.startsWith('com.cloudflare.warp://')) return toast('请粘贴 com.cloudflare.warp:// 开头的整条链接', 'error')
   if (loading.value) return
-  return withLoading('正在提交授权…', async () => {
+  return withLoading('callback', '提交中…', async () => {
   try {
     const r = await api('/api/warp/registration-token', { method: 'POST', body: JSON.stringify({ tokenUrl: v }) })
     if (r.ok) { toast('授权完成，隧道已连通', 'success'); enrollToken.value = ''; pendingAuth.value = null }
@@ -190,14 +191,14 @@ async function toggleEnabled(a, v) {
 }
 async function recheckTeam(a) {
   if (loading.value) return
-  return withLoading('正在检测 Team 账号…', async () => {
+  return withLoading('recheck-' + a.id, '检测中…', async () => {
   try { a.teamCheck = await api(`/api/accounts/${a.id}/team-check`, { method: 'POST' }); toast(a.teamCheck.ok ? `${a.name} Team 检测正常` : `${a.name} Team 检测有异常项`, a.teamCheck.ok ? 'success' : 'error') }
   catch (e) { toast(e.message, 'error') }
   })
 }
 async function changePwd() {
   if (loading.value) return
-  return withLoading('正在修改密码…', async () => {
+  return withLoading('changepwd', '修改中…', async () => {
   try { await api('/api/auth/change-password', { method: 'POST', body: JSON.stringify(pwdForm.value) }); toast('密码已修改', 'success'); pwdForm.value = { oldPassword: '', newPassword: '' } }
   catch (e) { toast(e.message, 'error') }
   })
@@ -229,15 +230,6 @@ onUnmounted(() => clearInterval(timer))
       </div>
     </div>
 
-    <transition name="overlay">
-      <div v-if="loading" class="loading-overlay" role="alert" aria-busy="true">
-        <div class="loading-card">
-          <span class="spinner"></span>
-          <div class="loading-text">{{ loading.text }}</div>
-          <div class="loading-sub">请稍候，不要重复点击</div>
-        </div>
-      </div>
-    </transition>
 
     <transition name="fade" mode="out-in">
       <div v-if="view === 'loading'" key="loading" class="card auth center">加载中…</div>
@@ -295,10 +287,10 @@ onUnmounted(() => clearInterval(timer))
                 </div>
               </div>
               <div class="actions">
-                <button class="btn primary" @click="act('/api/warp/restart', 'POST', null, 'WARP 已重启', '正在重启 WARP…')">重启 WARP</button>
-                <button class="btn" @click="act('/api/warp/connect', 'POST', null, '已连接', '正在连接…')">连接</button>
-                <button class="btn" @click="act('/api/warp/disconnect', 'POST', null, '已断开', '正在断开…')">断开</button>
-                <button class="btn" @click="act('/api/status/probe', 'POST', null, '探活完成', '正在探活…')">立即探活</button>
+                <button class="btn primary" :disabled="!!loading" @click="act('/api/warp/restart', 'POST', null, 'WARP 已重启', '重启中…', 'restart')"><span v-if="loading?.key === 'restart'" class="btn-spinner"></span>{{ btnText('restart', '重启 WARP') }}</button>
+                <button class="btn" :disabled="!!loading" @click="act('/api/warp/connect', 'POST', null, '已连接', '连接中…', 'connect')"><span v-if="loading?.key === 'connect'" class="btn-spinner"></span>{{ btnText('connect', '连接') }}</button>
+                <button class="btn" :disabled="!!loading" @click="act('/api/warp/disconnect', 'POST', null, '已断开', '断开中…', 'disconnect')"><span v-if="loading?.key === 'disconnect'" class="btn-spinner"></span>{{ btnText('disconnect', '断开') }}</button>
+                <button class="btn" :disabled="!!loading" @click="act('/api/status/probe', 'POST', null, '探活完成', '探活中…', 'probe')"><span v-if="loading?.key === 'probe'" class="btn-spinner"></span>{{ btnText('probe', '立即探活') }}</button>
               </div>
             </div>
           </section>
@@ -313,7 +305,7 @@ onUnmounted(() => clearInterval(timer))
                 <label v-if="form.type === 'zero_trust'" class="field"><span>团队名</span><input v-model="form.team" placeholder="如 uxiaohan"></label>
                 <label v-if="form.type === 'warp_plus'" class="field wide"><span>WARP+ 许可证密钥</span><input v-model="form.license_key" placeholder="xxxx-xxxx-xxxx"></label>
               </div>
-              <div class="actions"><button class="btn primary" :disabled="busy" @click="addAccount">{{ busy ? '处理中…' : '添加账号' }}</button></div>
+              <div class="actions"><button class="btn primary" :disabled="!!loading" @click="addAccount"><span v-if="loading?.key === 'add'" class="btn-spinner"></span>{{ btnText('add', '添加账号') }}</button></div>
 
               <transition name="pop">
                 <div v-if="pendingAuth" class="callback">
@@ -323,7 +315,7 @@ onUnmounted(() => clearInterval(timer))
                     <a class="btn sm" :href="pendingAuth.authUrl" target="_blank" rel="noopener">重新打开授权页</a>
                   </div>
                   <label class="field"><span>回调链接</span><input v-model="enrollToken" placeholder="com.cloudflare.warp://..." @keyup.enter="submitCallback"></label>
-                  <div class="actions"><button class="btn primary" :disabled="busy" @click="submitCallback">提交授权</button></div>
+                  <div class="actions"><button class="btn primary" :disabled="!!loading" @click="submitCallback"><span v-if="loading?.key === 'callback'" class="btn-spinner"></span>{{ btnText('callback', '提交授权') }}</button></div>
                 </div>
               </transition>
             </div>
@@ -347,15 +339,15 @@ onUnmounted(() => clearInterval(timer))
                       <GSwitch :model-value="!!a.enabled" @update:model-value="v => toggleEnabled(a, v)" />
                       <button class="btn sm" @click="move(a, -1)">↑</button>
                       <button class="btn sm" @click="move(a, 1)">↓</button>
-                      <button v-if="a.pending" class="btn sm primary" :disabled="busy" @click="switchTo(a)">继续授权</button>
-                      <button v-else class="btn sm primary" :disabled="busy" @click="switchTo(a)">切换</button>
-                      <button class="btn sm danger" @click="act('/api/accounts/' + a.id, 'DELETE', null, '账号已删除', '正在删除账号…')">删除</button>
+                      <button v-if="a.pending" class="btn sm primary" :disabled="!!loading" @click="switchTo(a)"><span v-if="loading?.key === 'switch-' + a.id" class="btn-spinner"></span>{{ btnText('switch-' + a.id, '继续授权') }}</button>
+                      <button v-else class="btn sm primary" :disabled="!!loading" @click="switchTo(a)"><span v-if="loading?.key === 'switch-' + a.id" class="btn-spinner"></span>{{ btnText('switch-' + a.id, '切换') }}</button>
+                      <button class="btn sm danger" :disabled="!!loading" @click="act('/api/accounts/' + a.id, 'DELETE', null, '账号已删除', '删除中…', 'delete-' + a.id)"><span v-if="loading?.key === 'delete-' + a.id" class="btn-spinner"></span>{{ btnText('delete-' + a.id, '删除') }}</button>
                     </div>
                   </div>
                   <div v-if="a.type === 'zero_trust' && a.teamCheck" class="team-check">
                     <div class="team-head">
                       <span>Team 检测 · <b :class="a.teamCheck.ok ? 'ok-t' : 'bad-t'">{{ a.teamCheck.ok ? '正常' : '有异常项' }}</b></span>
-                      <button class="btn sm" @click="recheckTeam(a)">重新检测</button>
+                      <button class="btn sm" :disabled="!!loading" @click="recheckTeam(a)"><span v-if="loading?.key === 'recheck-' + a.id" class="btn-spinner"></span>{{ btnText('recheck-' + a.id, '重新检测') }}</button>
                     </div>
                     <div class="rows">
                       <div v-for="i in a.teamCheck.items" :key="i.key" class="rowline">
@@ -396,7 +388,7 @@ onUnmounted(() => clearInterval(timer))
                 <label class="field"><span>旧密码</span><input v-model="pwdForm.oldPassword" type="password" placeholder="••••••••"></label>
                 <label class="field"><span>新密码（最少 8 位）</span><input v-model="pwdForm.newPassword" type="password" placeholder="••••••••" @keyup.enter="changePwd"></label>
               </div>
-              <div class="actions"><button class="btn primary" @click="changePwd">修改密码</button></div>
+              <div class="actions"><button class="btn primary" :disabled="!!loading" @click="changePwd"><span v-if="loading?.key === 'changepwd'" class="btn-spinner"></span>{{ btnText('changepwd', '修改密码') }}</button></div>
             </div>
           </section>
         </transition>
@@ -440,20 +432,12 @@ body { margin: 0; min-height: 100vh; color: #171717; background: #f4f3f0;
 .pop-enter-active, .pop-leave-active { transition: opacity .2s ease, transform .2s ease; transform-origin: top center; }
 .pop-enter-from, .pop-leave-to { opacity: 0; transform: scale(.97) translateY(-4px); }
 
-/* 全屏 Loading：暖灰毛玻璃遮罩 */
-.loading-overlay { position: fixed; inset: 0; z-index: 90; display: grid; place-items: center;
-  background: rgba(244,243,240,.62); backdrop-filter: blur(10px) saturate(150%);
-  -webkit-backdrop-filter: blur(10px) saturate(150%); cursor: wait; }
-.overlay-enter-active, .overlay-leave-active { transition: opacity .22s ease; }
-.overlay-enter-from, .overlay-leave-to { opacity: 0; }
-.loading-card { display: flex; flex-direction: column; align-items: center; gap: 14px; padding: 32px 44px;
-  background: rgba(255,255,255,.92); border: 1px solid rgba(0,0,0,.08); border-radius: 24px;
-  box-shadow: 0 24px 56px -20px rgba(0,0,0,.35); animation: rise .28s ease both; }
-.spinner { width: 40px; height: 40px; border-radius: 50%; border: 3.5px solid rgba(0,0,0,.1);
-  border-top-color: #171717; animation: spin .75s linear infinite; }
+/* 按钮 Loading：旋转指示 + 文案变化，统一 UI */
+.btn-spinner { width: 14px; height: 14px; flex: none; margin-right: 8px; border-radius: 50%;
+  border: 2px solid rgba(0,0,0,.15); border-top-color: currentColor; animation: spin .7s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
-.loading-text { font-size: 15px; font-weight: 700; letter-spacing: -.02em; }
-.loading-sub { font-size: 12px; color: #737373; margin-top: -8px; }
+.btn:disabled { cursor: wait; }
+.btn:has(.btn-spinner) { opacity: .88; }
 
 /* Toast：黑胶囊 */
 .toasts { position: fixed; top: 20px; left: 50%; transform: translateX(-50%); z-index: 100; display: flex; flex-direction: column; align-items: center; gap: 8px; width: min(92vw, 460px); pointer-events: none; }
