@@ -11,14 +11,14 @@ COPY backend/ ./backend/
 RUN cd backend && bun build --compile --minify src/index.ts --outfile /build/vh-warp
 
 # 阶段2: 最小运行时 Debian slim + Cloudflare 官方无头客户端 cloudflare-mesh（无 GUI 依赖，镜像更小）+ 单二进制
-# 无 Bun 运行时、无 node_modules、无 curl
+# 无 Bun 运行时、无 node_modules；二进制在 /bin/warp-svc、/bin/warp-cli
 FROM debian:bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends \
       curl gnupg ca-certificates iproute2 \
     && curl -fsSL https://pkg.cloudflareclient.com/pubkey.gpg | gpg --yes --dearmor -o /usr/share/keyrings/cloudflare-warp-archive-keyring.gpg \
     && echo "deb [signed-by=/usr/share/keyrings/cloudflare-warp-archive-keyring.gpg] https://pkg.cloudflareclient.com/ bookworm main" > /etc/apt/sources.list.d/cloudflare-client.list \
     && apt-get update && apt-get install -y --no-install-recommends cloudflare-mesh \
-    && apt-get purge -y curl gnupg && apt-get autoremove -y \
+    && apt-get purge -y curl && apt-get autoremove -y \
     && apt-get clean && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY --from=builder /build/vh-warp ./vh-warp

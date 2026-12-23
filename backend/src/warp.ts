@@ -1,5 +1,11 @@
 import { log, listAccounts, getAccount, getSetting, setSetting, type Account } from "./db";
 import { decryptSecret } from "./crypto";
+import { existsSync } from "node:fs";
+
+// 官方 cloudflare-mesh 包二进制在 /bin（非 /usr/bin），且 debian slim 无 which 命令，
+// 必须用绝对路径探测，禁止用 which 判断（实机误报根因）。
+const WARP_SVC = ["/bin/warp-svc", "/usr/bin/warp-svc"].find(p => existsSync(p)) || "warp-svc";
+const WARP_CLI = ["/bin/warp-cli", "/usr/bin/warp-cli"].find(p => existsSync(p)) || "warp-cli";
 
 // WARP 控制与容灾调度：全局模式（Traffic and DNS），MASQUE，UDP 回退 TCP 443。
 // 不使用 Local proxy 模式。本地开发无 warp 客户端时优雅降级。
@@ -49,25 +55,24 @@ async function run(cmd: string[], timeoutMs = 30000): Promise<{ code: number; ou
 }
 
 export async function warpCli(args: string[], timeoutMs = 30000) {
-  return run(["warp-cli", "--accept-tos", ...args], timeoutMs);
+  return run([WARP_CLI, "--accept-tos", ...args], timeoutMs);
 }
 
 export async function ensureSvc() {
-  const check = await run(["which", "warp-svc"], 5000);
-  state.available = check.code === 0;
+  state.available = existsSync(WARP_SVC);
   if (!state.available) {
     log("warn", "未找到 warp-svc，隧道功能不可用（本地开发模式）");
     return;
   }
   if (!svcProc) {
-    svcProc = Bun.spawn(["warp-svc"], { stdout: "ignore", stderr: "ignore" });
+    svcProc = Bun.spawn([WARP_SVC], { stdout: "ignore", stderr: "ignore" });
     svcProc.exited.then((code: number) => {
       log("warn", `warp-svc 退出 code=${code}，${svcBackoffMs / 1000}s 后拉起`);
       svcProc = null;
       setTimeout(() => { ensureSvc().catch(() => {}); }, svcBackoffMs);
       svcBackoffMs = Math.min(svcBackoffMs * 2, 60_000);
     });
-    log("info", "warp-svc 已启动");
+    log("info", `warp-svc 已启动 (${WARP_SVC})`);
     await Bun.sleep(2000);
     svcBackoffMs = 1000;
   }
