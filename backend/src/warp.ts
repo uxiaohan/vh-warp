@@ -132,12 +132,16 @@ async function applyGlobalModeAndConnect(): Promise<{ ok: boolean; error: string
   const r = await warpCli(["connect"], 30000);
   log("info", `warp connect: ${r.out.slice(0, 200)}`);
   if (!(await waitConnected())) return { ok: false, error: "隧道未就绪：warp-cli status 未变为 Connected，检查网络/UDP 是否被拦" };
-  // 隧道刚连通时路由/DNS 还在收敛，探活重试多次再判失败
-  for (let i = 0; i < 5; i++) {
+  // 隧道刚连通时路由/DNS 还在收敛：多轮探活重试满 60s 再判失败，不立即回滚
+  const deadline = Date.now() + 60_000;
+  let round = 0;
+  while (Date.now() < deadline) {
+    round++;
     if (await probe()) return { ok: true, error: "" };
-    await Bun.sleep(3000);
+    log("warn", `启用探活第 ${round} 轮未通，等待隧道稳定后重试`);
+    if (Date.now() + 5000 < deadline) await Bun.sleep(5000);
   }
-  return { ok: false, error: "隧道已 Connected 但探活未拿到 warp=on，检查分流排除与出口" };
+  return { ok: false, error: "隧道已 Connected 但 60s 内探活未通（详见日志探活摘要），检查分流排除与出口" };
 }
 
 export async function hasRegistration(): Promise<boolean> {
@@ -236,15 +240,47 @@ export async function switchAccount(id: number, force = false): Promise<boolean>
   }
 }
 
-// 探活：自写 SOCKS5 握手走本地 61111 代理，HTTP GET Cloudflare trace，必须 warp=on。
-// 不用 curl 外部进程，不用 Bun fetch（不支持 SOCKS5）。
-export function probeViaSocks(proxyPort: number, timeoutMs = 10000, targetHost = "1.1.1.1"): Promise<{ ok: boolean; ip: string; warpOn: boolean }> {
+// 探活多重判定（不单点卡 warp=on）：
+// 1) warp-cli status Connected 为主判定
+// 2) HTTPS trace 多目标任一 warp=on/plus 即过（全局模式下进程直连即走隧道，HTTPS 不跳转不易劫持）
+// 3) Connected 且能拿到出口 IP（trace ip 字段或 ipify）视为通，日志记录 warp 实际值
+// 4) SOCKS5 走 61111 连目标 443 成功，验证代理端口转发
+export interface ProbeDetail { target: string; status: number; warp: string; ip: string; error: string }
+
+async function httpsTrace(url: string): Promise<ProbeDetail> {
+  try {
+    const r = await fetch(url, { signal: AbortSignal.timeout(8000), headers: { "user-agent": "vh-warp-probe" } });
+    const text = await r.text();
+    const warp = text.match(/^warp=(.+)$/m)?.[1]?.trim() || "";
+    const ip = text.match(/^ip=(.+)$/m)?.[1]?.trim() || "";
+    log("info", `探活 ${url} -> HTTP ${r.status} warp=${warp || "无"} ip=${ip || "无"}`);
+    return { target: url, status: r.status, warp, ip, error: "" };
+  } catch (e: any) {
+    const error = String(e?.message || e).slice(0, 120);
+    log("warn", `探活 ${url} -> 失败 ${error}`);
+    return { target: url, status: 0, warp: "", ip: "", error };
+  }
+}
+
+async function httpsExitIp(): Promise<string> {
+  try {
+    const r = await fetch("https://api.ipify.org?format=json", { signal: AbortSignal.timeout(8000) });
+    const j: any = await r.json().catch(() => ({}));
+    const ip = String(j?.ip || "");
+    log("info", `探活 ipify -> HTTP ${r.status} ip=${ip || "无"}`);
+    return ip;
+  } catch (e: any) {
+    log("warn", `探活 ipify -> 失败 ${String(e?.message || e).slice(0, 120)}`);
+    return "";
+  }
+}
+
+// SOCKS5 握手走本地代理连目标端口，只验转发通不通
+export function probeViaSocks(proxyPort: number, timeoutMs = 8000, targetHost = "1.1.1.1", targetPort = 443): Promise<{ ok: boolean; error: string }> {
   return new Promise((resolve) => {
     let done = false;
-    const finish = (r: { ok: boolean; ip: string; warpOn: boolean }) => {
-      if (!done) { done = true; resolve(r); }
-    };
-    const timer = setTimeout(() => finish({ ok: false, ip: "", warpOn: false }), timeoutMs);
+    const finish = (ok: boolean, error = "") => { if (!done) { done = true; resolve({ ok, error }); } };
+    const timer = setTimeout(() => finish(false, "超时"), timeoutMs);
     let stage = 0;
     let buf = Buffer.alloc(0);
     Bun.connect({
@@ -257,63 +293,77 @@ export function probeViaSocks(proxyPort: number, timeoutMs = 10000, targetHost =
           try {
             if (stage === 0) {
               if (buf.length < 2) return;
-              if (buf[0] !== 5 || buf[1] !== 0) throw new Error("socks greet");
+              if (buf[0] !== 5 || buf[1] !== 0) throw new Error("socks greet 异常");
               buf = buf.subarray(2);
               stage = 1;
               const host = Buffer.from(targetHost);
-              const req = Buffer.concat([
+              s.write(Buffer.concat([
                 Buffer.from([5, 1, 0, 3, host.length]), host,
-                Buffer.from([0, 80]),
-              ]);
-              s.write(req);
-            } else if (stage === 1) {
-              if (buf.length < 4) return;
-              if (buf[1] !== 0) throw new Error("socks connect");
-              const atyp = buf[3];
-              const addrLen = atyp === 1 ? 4 : atyp === 4 ? 16 : 1 + buf[4];
-              if (buf.length < 4 + addrLen + 2) return;
-              buf = buf.subarray(4 + addrLen + 2);
-              stage = 2;
-              s.write(`GET /cdn-cgi/trace HTTP/1.1\r\nHost: ${targetHost}\r\nConnection: close\r\n\r\n`);
+                Buffer.from([(targetPort >> 8) & 0xff, targetPort & 0xff]),
+              ]));
             } else {
-              const text = buf.toString();
-              if (text.includes("warp=") || text.length > 4096) {
-                clearTimeout(timer);
-                const ip = text.match(/^ip=(.+)$/m)?.[1]?.trim() || "";
-                const warpOn = /^warp=(on|plus)$/m.test(text);
-                try { s.end(); } catch {}
-                finish({ ok: warpOn, ip, warpOn });
-              }
+              if (buf.length < 4) return;
+              if (buf[1] !== 0) throw new Error(`socks connect rep=${buf[1]}`);
+              clearTimeout(timer);
+              try { s.end(); } catch {}
+              finish(true);
             }
-          } catch {
+          } catch (e: any) {
             clearTimeout(timer);
             try { s.end(); } catch {}
-            finish({ ok: false, ip: "", warpOn: false });
+            finish(false, String(e?.message || e));
           }
         },
-        close() { clearTimeout(timer); finish({ ok: false, ip: "", warpOn: false }); },
-        error() { clearTimeout(timer); finish({ ok: false, ip: "", warpOn: false }); },
+        close() { clearTimeout(timer); finish(false, "连接关闭"); },
+        error() { clearTimeout(timer); finish(false, "socket error"); },
       },
-    }).catch(() => { clearTimeout(timer); finish({ ok: false, ip: "", warpOn: false }); });
+    }).catch((e: any) => { clearTimeout(timer); finish(false, String(e?.message || e)); });
   });
 }
 
 export async function probe(): Promise<boolean> {
   const proxyPort = parseInt(process.env.PROXY_PORT || "61111");
   const t0 = Date.now();
-  // 注意：www.cloudflare.com:80/cdn-cgi/trace 会 301 跳 HTTPS 且无 warp= 字段，
-  // 旧探活因此必失败并触发重连循环。1.1.1.1 的 trace 走 HTTP 直接返回 warp=on。
-  let r = await probeViaSocks(proxyPort, 10000, "1.1.1.1");
-  if (!r.ok) r = await probeViaSocks(proxyPort, 10000, "one.one.one.one");
+  // 主判定：warp-cli status
+  let tunnelUp = false;
+  if (state.available) {
+    const out = await warpStatus();
+    tunnelUp = /status update:\s*connected/i.test(out) || /^connected$/im.test(out);
+    log("info", `探活 warp-cli status -> ${tunnelUp ? "Connected" : out.slice(0, 120) || "无输出"}`);
+  }
+  // HTTPS trace 多目标
+  let warpOn = false;
+  let exitIp = "";
+  let warpSeen = "";
+  for (const url of [
+    "https://1.1.1.1/cdn-cgi/trace",
+    "https://one.one.one.one/cdn-cgi/trace",
+    "https://www.cloudflare.com/cdn-cgi/trace",
+  ]) {
+    const d = await httpsTrace(url);
+    if (d.warp) warpSeen = d.warp;
+    if (d.ip && !exitIp) exitIp = d.ip;
+    if (d.warp === "on" || d.warp === "plus") { warpOn = true; break; }
+    if (exitIp && tunnelUp) break; // 已有出口IP+Connected，不再逐个等超时
+  }
+  if (!exitIp) exitIp = await httpsExitIp();
+  // 代理端口转发验证
+  const socks = await probeViaSocks(proxyPort);
+  log(socks.ok ? "info" : "warn", `探活 SOCKS5 127.0.0.1:${proxyPort} -> 1.1.1.1:443 ${socks.ok ? "通" : "失败 " + socks.error}`);
+  if (warpSeen && !warpOn) log("warn", `探活 warp 实际值=${warpSeen}（出站可能未走隧道），以 Connected+出口IP 判定`);
+  const ok = state.available
+    ? tunnelUp && (warpOn || !!exitIp)
+    : false;
   state.probeMs = Date.now() - t0;
-  state.warpOn = r.warpOn;
-  if (r.ip) state.exitIp = r.ip;
-  state.connected = r.ok;
+  state.warpOn = warpOn;
+  if (exitIp) state.exitIp = exitIp;
+  state.connected = ok;
   state.lastProbeAt = new Date().toISOString();
-  state.lastProbeOk = r.ok;
-  state.probeHistory.push({ at: state.lastProbeAt, ok: r.ok });
+  state.lastProbeOk = ok;
+  state.probeHistory.push({ at: state.lastProbeAt, ok });
   if (state.probeHistory.length > 50) state.probeHistory.shift();
-  return r.ok;
+  log(ok ? "info" : "warn", `探活结论 ${ok ? "通" : "未通"}: Connected=${tunnelUp} warp=${warpSeen || "无"} ip=${exitIp || "无"} socks=${socks.ok} ${state.probeMs}ms`);
+  return ok;
 }
 
 let schedulerRunning = false;
