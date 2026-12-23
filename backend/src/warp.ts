@@ -2,7 +2,7 @@ import { log, listAccounts, getAccount, getSetting, setSetting, type Account } f
 import { decryptSecret } from "./crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { lookup } from "node:dns/promises";
-import { lookupIpGeo, type IpGeo } from "./geo";
+import { lookupIpGeo, EMPTY_GEO, type IpGeo } from "./geo";
 
 // 官方 cloudflare-mesh 包二进制在 /bin（非 /usr/bin），且 debian slim 无 which 命令，
 // 必须用绝对路径探测，禁止用 which 判断（实机误报根因）。
@@ -16,7 +16,7 @@ export interface WarpState {
   available: boolean;
   connected: boolean;
   exitIp: string;
-  exitIpGeo: IpGeo; // 出口 IP 归属地（离线库优先，在线兜底）
+  exitIpGeo: IpGeo; // IP 库参考归属（anycast 估算，展示以 trace loc/colo 为准）
   warpOn: boolean;
   warpValue: string; // trace 实测值: on=免费 / plus=Zero Trust或WARP+ / off=未走隧道
   currentAccountId: number | null;
@@ -38,7 +38,7 @@ export interface WarpState {
 }
 
 export const state: WarpState = {
-  available: false, connected: false, exitIp: "", exitIpGeo: { country: "", region: "", city: "", isp: "", source: "" }, warpOn: false, warpValue: "",
+  available: false, connected: false, exitIp: "", exitIpGeo: { ...EMPTY_GEO }, warpOn: false, warpValue: "",
   currentAccountId: null, startedAt: Date.now(),
   lastProbeAt: "", lastProbeOk: false, probeHistory: [], failStreak: 0, allFailed: false,
   rssMb: 0, probeMs: 0, pendingAccountId: null,
@@ -414,7 +414,7 @@ export async function probe(): Promise<boolean> {
   state.warpValue = warpSeen;
   if (exitIp && exitIp !== state.exitIp) {
     state.exitIp = exitIp;
-    state.exitIpGeo = { country: "", region: "", city: "", isp: "", source: "" };
+    state.exitIpGeo = { ...EMPTY_GEO };
     lookupIpGeo(exitIp).then(g => { if (state.exitIp === exitIp) state.exitIpGeo = g; }).catch(() => {});
   }
   if (colo) state.colo = colo;

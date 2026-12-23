@@ -4,6 +4,7 @@ import { serveStatic } from "hono/bun";
 import { db, getSetting, setSetting, log, getLogs, clearLogs, listAccounts, getAccount } from "./db";
 import { encryptSecret } from "./crypto";
 import { startProxy } from "./proxy";
+import { buildExitLocation } from "./geo";
 import { state, ensureSvc, checkResolvConf, connectWarp, disconnectWarp, restartWarp, switchAccount, startScheduler, probe, submitRegistrationToken, activateAccount, teamCheck, startTrafficSampler, warpSvcPid, probeStats } from "./warp";
 
 const WEB_PORT = parseInt(process.env.WEB_PORT || "61116");
@@ -87,6 +88,8 @@ app.get("/api/status", async (c) => {
   return c.json({
     available: state.available, connected: state.connected, warpOn: state.warpOn, warpValue: state.warpValue,
     exitIp: state.exitIp, exitIpGeo: state.exitIpGeo, colo: state.colo, loc: state.loc, gateway: state.gateway,
+    // 出口地权威展示：trace loc 国家 + colo 机房城市；IP 库仅参考、冲突不展示
+    exitLocation: buildExitLocation(state.loc, state.colo, state.exitIpGeo),
     currentAccount: acc ? { id: acc.id, name: acc.name, type: acc.type, team: acc.team } : null,
     // 运行时长 = 隧道建立起；未连接为 0
     connectedSince: state.connectedSince,
