@@ -5,9 +5,11 @@ services:
     container_name: vh-warp
     restart: always
     # bridge 网络（禁止 host），只暴露代理与 Web 两个端口
+    # 端口可用环境变量改：WEB_PORT / PROXY_PORT（默认 61116 / 61111），
+    # 宿主机与容器内同号，后端读同名变量监听。例：WEB_PORT=8080 PROXY_PORT=1080 docker compose up -d
     ports:
-      - "61111:61111"
-      - "61116:61116"
+      - "${PROXY_PORT:-61111}:${PROXY_PORT:-61111}"
+      - "${WEB_PORT:-61116}:${WEB_PORT:-61116}"
     # DNS 必须显式指定：默认 Docker 内嵌 DNS 127.0.0.11 的查询由宿主机代发，
     # 完全绕过容器路由与 WARP 隧道（泄漏+大陆污染，探活/代理域名解析失败根源）。
     # 1.1.1.1/1.0.0.1 的查询走默认路由进隧道；223.5.5.5 仅作隧道未通时
@@ -27,6 +29,8 @@ services:
       - net.ipv6.conf.all.disable_ipv6=0
       - net.ipv4.conf.all.src_valid_mark=1
     environment:
+      - WEB_PORT=${WEB_PORT:-61116}
+      - PROXY_PORT=${PROXY_PORT:-61111}
       # 示例：默认 Zero Trust 团队名（账号在 Web 页面添加管理）
       - TEAMS_NAME=uxiaohan
     volumes:

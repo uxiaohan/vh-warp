@@ -7,8 +7,16 @@ import { startProxy } from "./proxy";
 import { buildExitLocation } from "./exit-location";
 import { state, ensureSvc, checkResolvConf, connectWarp, disconnectWarp, restartWarp, switchAccount, startScheduler, probe, submitRegistrationToken, activateAccount, teamCheck, startTrafficSampler, warpSvcPid, probeStats } from "./warp";
 
-const WEB_PORT = parseInt(process.env.WEB_PORT || "61116");
-const PROXY_PORT = parseInt(process.env.PROXY_PORT || "61111");
+function parsePort(name: string, fallback: number): number {
+  const raw = process.env[name];
+  if (!raw) return fallback;
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n < 1 || n > 65535) throw new Error(`${name}=${raw} 不是有效端口（1-65535）`);
+  return n;
+}
+const WEB_PORT = parsePort("WEB_PORT", 61116);
+const PROXY_PORT = parsePort("PROXY_PORT", 61111);
+if (WEB_PORT === PROXY_PORT) throw new Error(`WEB_PORT 与 PROXY_PORT 不能相同（${WEB_PORT}）`);
 const DIST = process.env.FRONTEND_DIST || new URL("../../frontend/dist", import.meta.url).pathname;
 
 const app = new Hono();

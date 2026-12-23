@@ -40,8 +40,11 @@ services:
     container_name: vh-warp
     restart: always
     ports:
-      - "61111:61111"   # 代理（SOCKS5 + HTTP）
-      - "61116:61116"   # Web 管理
+      - "${PROXY_PORT:-61111}:${PROXY_PORT:-61111}"   # 代理（SOCKS5 + HTTP）
+      - "${WEB_PORT:-61116}:${WEB_PORT:-61116}"       # Web 管理
+    environment:
+      - WEB_PORT=${WEB_PORT:-61116}
+      - PROXY_PORT=${PROXY_PORT:-61111}
     # 必须显式指定 DNS：默认 Docker 内嵌 DNS 127.0.0.11 查询绕过隧道（泄漏/污染）
     dns: [1.1.1.1, 1.0.0.1, 223.5.5.5]
     dns_opt: ["timeout:2", "attempts:1"]
@@ -70,6 +73,14 @@ services:
 ```bash
 docker compose up -d
 ```
+
+改端口（可选）：Web 与代理端口可用环境变量 `WEB_PORT` / `PROXY_PORT` 指定，默认 `61116` / `61111`，宿主机与容器内同号：
+
+```bash
+WEB_PORT=8080 PROXY_PORT=1080 docker compose up -d
+```
+
+或在 compose 同目录建 `.env` 写入 `WEB_PORT=8080`、`PROXY_PORT=1080` 后照常 `docker compose up -d`。改完需重建容器生效，设备代理与浏览器地址同步换新端口。
 
 ### 🔨 本地构建
 
