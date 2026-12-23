@@ -4,8 +4,7 @@ import { serveStatic } from "hono/bun";
 import { db, getSetting, setSetting, log, getLogs, listAccounts, getAccount } from "./db";
 import { encryptSecret } from "./crypto";
 import { startProxy } from "./proxy";
-import { state, ensureSvc, connectWarp, disconnectWarp, restartWarp, switchAccount, startScheduler, probe, submitRegistrationToken } from "./warp";
-import { runCfCheck, getCfCheck, startCfCheckScheduler } from "./cfcheck";
+import { state, ensureSvc, connectWarp, disconnectWarp, restartWarp, switchAccount, startScheduler, probe, submitRegistrationToken, activateAccount, teamCheck } from "./warp";
 
 const WEB_PORT = parseInt(process.env.WEB_PORT || "61116");
 const PROXY_PORT = parseInt(process.env.PROXY_PORT || "61111");
@@ -91,7 +90,8 @@ app.get("/api/status", async (c) => {
     uptimeSec: Math.floor((Date.now() - state.startedAt) / 1000),
     lastProbeAt: state.lastProbeAt, lastProbeOk: state.lastProbeOk,
     probeHistory: state.probeHistory, allFailed: state.allFailed, rssMb: state.rssMb,
-    cfCheck: getCfCheck(),
+    probeMs: state.probeMs, pendingAccountId: state.pendingAccountId,
+    webPort: WEB_PORT, proxyPort: PROXY_PORT,
   });
 });
 app.post("/api/status/probe", async (c) => c.json({ ok: await probe(), exitIp: state.exitIp, warpOn: state.warpOn }));
@@ -100,7 +100,21 @@ app.post("/api/status/probe", async (c) => c.json({ ok: await probe(), exitIp: s
 function maskAccount(a: any) {
   return { ...a, license_key: a.license_key ? "••••••" : "" };
 }
-app.get("/api/accounts", (c) => c.json(listAccounts().map(maskAccount)));
+app.get("/api/accounts", async (c) => {
+  const list = listAccounts();
+  const out = [];
+  for (const a of list) {
+    out.push({ ...maskAccount(a), current: state.currentAccountId === a.id,
+      pending: state.pendingAccountId === a.id,
+      teamCheck: a.type === "zero_trust" ? await teamCheck(a) : null });
+  }
+  return c.json(out);
+});
+app.post("/api/accounts/:id/team-check", async (c) => {
+  const acc = getAccount(parseInt(c.req.param("id")));
+  if (!acc) return c.json({ error: "账号不存在" }, 404);
+  return c.json(await teamCheck(acc));
+});
 app.post("/api/accounts", async (c) => {
   const b = await c.req.json().catch(() => ({}));
   if (!b.name || !["zero_trust", "consumer", "warp_plus"].includes(b.type))
@@ -109,12 +123,14 @@ app.post("/api/accounts", async (c) => {
   const maxP = (db.query("SELECT COALESCE(MAX(priority),-1) AS m FROM accounts").get() as any).m;
   const r = db.query("INSERT INTO accounts(name,type,team,email,license_key,enabled,priority) VALUES(?,?,?,?,?,1,?)")
     .run(b.name, b.type, b.team || "", b.email || "", b.license_key ? await encryptSecret(b.license_key) : "", maxP + 1);
-  log("info", `添加账号: ${b.name} (${b.type})`);
-  return c.json({ ok: true, id: Number(r.lastInsertRowid) });
+  const id = Number(r.lastInsertRowid);
+  log("info", `添加账号: ${b.name} (${b.type})，自动切换`);
+  const act = await activateAccount(id);
+  return c.json({ ok: true, id, switched: act.ok, needsAuth: act.needsAuth, authUrl: act.authUrl });
 });
 app.post("/api/accounts/:id/switch", async (c) => {
-  const ok = await switchAccount(parseInt(c.req.param("id")));
-  return c.json({ ok });
+  const r = await activateAccount(parseInt(c.req.param("id")));
+  return c.json({ ok: r.ok, needsAuth: r.needsAuth, authUrl: r.authUrl });
 });
 app.put("/api/accounts/:id", async (c) => {
   const id = parseInt(c.req.param("id"));
@@ -147,25 +163,13 @@ app.post("/api/warp/registration-token", async (c) => {
   return c.json({ ok: await submitRegistrationToken(String(tokenUrl).trim()) });
 });
 
-// ---------- 日志 / 设置 / CF 检查 ----------
+// ---------- 日志 ----------
 app.get("/api/logs", (c) => {
   const limit = Math.min(parseInt(c.req.query("limit") || "200"), 1000);
   return c.json(getLogs(limit));
 });
-app.get("/api/settings", (c) => c.json({
-  probe_interval_sec: getSetting("probe_interval_sec", "30"),
-  cf_account_id: getSetting("cf_account_id"),
-  cf_api_token_set: !!getSetting("cf_api_token"),
-}));
-app.put("/api/settings", async (c) => {
-  const b = await c.req.json().catch(() => ({}));
-  if (b.probe_interval_sec) setSetting("probe_interval_sec", String(b.probe_interval_sec));
-  if (b.cf_account_id !== undefined) setSetting("cf_account_id", b.cf_account_id);
-  if (b.cf_api_token) setSetting("cf_api_token", await encryptSecret(b.cf_api_token));
-  if (b.cf_api_token || b.cf_account_id !== undefined) runCfCheck().catch(() => {});
-  return c.json({ ok: true });
-});
-app.post("/api/cf-check", async (c) => c.json(await runCfCheck()));
+
+app.all("/api/*", (c) => c.json({ error: "接口不存在" }, 404));
 
 // ---------- 静态托管 Vue3 产物 ----------
 app.use("/*", serveStatic({ root: DIST }));
@@ -189,7 +193,6 @@ if (savedId) state.currentAccountId = savedId;
 const first = (savedId && getAccount(savedId)) || listAccounts().find(a => a.enabled);
 if (state.available && first) connectWarp(first).catch(() => {});
 startScheduler();
-startCfCheckScheduler();
 log("info", `vh-warp 启动: web=${WEB_PORT} proxy=${PROXY_PORT}`);
 
 export default { port: WEB_PORT, hostname: "0.0.0.0", fetch: app.fetch };

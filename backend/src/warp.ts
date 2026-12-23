@@ -23,13 +23,15 @@ export interface WarpState {
   failStreak: number;
   allFailed: boolean;
   rssMb: number;
+  probeMs: number;
+  pendingAccountId: number | null;
 }
 
 export const state: WarpState = {
   available: false, connected: false, exitIp: "", warpOn: false,
   currentAccountId: null, startedAt: Date.now(),
   lastProbeAt: "", lastProbeOk: false, probeHistory: [], failStreak: 0, allFailed: false,
-  rssMb: 0,
+  rssMb: 0, probeMs: 0, pendingAccountId: null,
 };
 
 let svcProc: any = null;
@@ -78,8 +80,13 @@ export async function ensureSvc() {
   }
 }
 
-export async function registerAccount(acc: Account): Promise<boolean> {
-  if (!state.available) return false;
+export function extractAuthUrl(out: string): string {
+  const m = out.match(/https:\/\/[^\s'"]+/g) || [];
+  return m.find(u => /cloudflareaccess|warp/i.test(u)) || m[0] || "";
+}
+
+export async function registerAccount(acc: Account): Promise<{ ok: boolean; authUrl: string }> {
+  if (!state.available) return { ok: false, authUrl: "" };
   await warpCli(["registration", "delete"], 15000);
   let r;
   if (acc.type === "zero_trust") {
@@ -94,7 +101,7 @@ export async function registerAccount(acc: Account): Promise<boolean> {
   // 授权链接必须完整出现在日志里（日志接口需登录），否则无头容器无法完成 Zero Trust 注册
   log(r.code === 0 ? "info" : "error", `账号 ${acc.name} 注册: ${r.out.slice(0, 600)}`);
   if (r.code === 0) setSetting("registered_account_id", String(acc.id));
-  return r.code === 0;
+  return { ok: r.code === 0, authUrl: extractAuthUrl(r.out) };
 }
 
 async function applyGlobalModeAndConnect(): Promise<boolean> {
@@ -117,7 +124,14 @@ export async function submitRegistrationToken(tokenUrl: string): Promise<boolean
   const r = await warpCli(["registration", "token", tokenUrl], 30000);
   log(r.code === 0 ? "info" : "error", `注册令牌提交: code=${r.code}`);
   if (r.code !== 0) return false;
-  return applyGlobalModeAndConnect();
+  const ok = await applyGlobalModeAndConnect();
+  if (ok && state.pendingAccountId) {
+    state.currentAccountId = state.pendingAccountId;
+    setSetting("current_account_id", String(state.pendingAccountId));
+    setSetting("registered_account_id", String(state.pendingAccountId));
+    state.pendingAccountId = null;
+  }
+  return ok;
 }
 
 export async function connectWarp(acc?: Account, forceRegister = false): Promise<boolean> {
@@ -128,7 +142,7 @@ export async function connectWarp(acc?: Account, forceRegister = false): Promise
       && getSetting("registered_account_id") === String(acc.id)
       && await hasRegistration();
     if (reuse) log("info", `复用已有注册: ${acc.name}`);
-    else if (!await registerAccount(acc)) return false;
+    else if (!(await registerAccount(acc)).ok) return false;
     const connected = await applyGlobalModeAndConnect();
     if (connected) {
       state.currentAccountId = acc.id;
@@ -255,7 +269,9 @@ export function probeViaSocks(proxyPort: number, timeoutMs = 10000): Promise<{ o
 
 export async function probe(): Promise<boolean> {
   const proxyPort = parseInt(process.env.PROXY_PORT || "61111");
+  const t0 = Date.now();
   const r = await probeViaSocks(proxyPort);
+  state.probeMs = Date.now() - t0;
   state.warpOn = r.warpOn;
   if (r.ip) state.exitIp = r.ip;
   state.connected = r.ok;
@@ -310,4 +326,95 @@ export function startScheduler() {
     }
   }, intervalSec * 1000);
   log("info", `容灾调度已启动，探活间隔 ${intervalSec}s`);
+}
+
+// 添加/切换统一入口：注册后若需浏览器授权（Zero Trust），返回 authUrl 且不回滚，
+// 等用户粘贴 com.cloudflare.warp:// 回调后由 submitRegistrationToken 完成切换。
+export async function activateAccount(id: number): Promise<{ ok: boolean; needsAuth: boolean; authUrl: string }> {
+  const acc = getAccount(id);
+  if (!acc) return { ok: false, needsAuth: false, authUrl: "" };
+  if (!state.available) {
+    // 本地开发无 warp 客户端：仍记录为当前账号，方便 UI 联调
+    state.currentAccountId = id;
+    setSetting("current_account_id", String(id));
+    return { ok: false, needsAuth: false, authUrl: "" };
+  }
+  if (switching) return { ok: false, needsAuth: false, authUrl: "" };
+  switching = true;
+  const prevId = state.currentAccountId;
+  try {
+    log("info", `启用账号: ${acc.name} (${acc.type})`);
+    await disconnectWarp();
+    const reuse = getSetting("registered_account_id") === String(acc.id) && await hasRegistration();
+    let authUrl = "";
+    if (!reuse) {
+      const reg = await registerAccount(acc);
+      authUrl = reg.authUrl;
+      if (!reg.ok && !authUrl) throw new Error("register failed");
+      if (acc.type === "zero_trust" && authUrl && !(await hasRegistration())) {
+        state.pendingAccountId = id;
+        log("info", `账号 ${acc.name} 待浏览器授权`);
+        return { ok: false, needsAuth: true, authUrl };
+      }
+    }
+    const ok = await applyGlobalModeAndConnect();
+    lastSwitchAt = Date.now();
+    if (ok) {
+      state.currentAccountId = id;
+      state.pendingAccountId = null;
+      setSetting("current_account_id", String(id));
+      return { ok: true, needsAuth: false, authUrl: "" };
+    }
+    throw new Error("probe failed");
+  } catch {
+    log("error", `启用 ${acc.name} 失败，回滚旧账号`);
+    if (prevId && prevId !== id) {
+      const prev = getAccount(prevId);
+      if (prev) { await disconnectWarp(); await connectWarp(prev, true); }
+    }
+    return { ok: false, needsAuth: false, authUrl: "" };
+  } finally { switching = false; }
+}
+
+// Team 账号本地检测（不调 Cloudflare API）：注册/连通/MASQUE/全局模式
+export interface TeamCheckItem { key: string; label: string; ok: boolean | null; current: string; hint: string }
+export async function teamCheck(acc: Account): Promise<{ ok: boolean; checkedAt: string; items: TeamCheckItem[] }> {
+  const items: TeamCheckItem[] = [];
+  const isCurrent = state.currentAccountId === acc.id || state.pendingAccountId === acc.id;
+  const registeredId = getSetting("registered_account_id");
+  let regOut = "", settingsOut = "";
+  if (state.available && isCurrent) {
+    regOut = (await warpCli(["registration", "show"], 15000)).out;
+    settingsOut = (await warpCli(["settings"], 15000)).out;
+  }
+  const registered = state.available
+    ? (isCurrent && registeredId === String(acc.id) && !!regOut && !/no registration|not registered/i.test(regOut))
+    : null;
+  items.push({
+    key: "registered", label: "设备注册",
+    ok: !state.available ? null : registered,
+    current: !state.available ? "本地无 warp 客户端" : registered ? "已注册" : isCurrent ? "未注册" : "未启用，切换后检测",
+    hint: registered ? "" : "切换到该账号并完成浏览器授权后自动注册",
+  });
+  items.push({
+    key: "connected", label: "隧道连通",
+    ok: isCurrent ? state.warpOn : null,
+    current: isCurrent ? (state.warpOn ? "已连通 warp=on" : "未连通") : "未启用",
+    hint: state.warpOn ? "" : "检查网络后点重新检测，或去 Zero Trust 后台确认设备未被禁用",
+  });
+  const masque = /masque/i.test(settingsOut);
+  items.push({
+    key: "protocol", label: "隧道协议 MASQUE",
+    ok: settingsOut ? masque : null,
+    current: settingsOut ? (masque ? "MASQUE" : "非 MASQUE") : "未检测",
+    hint: masque ? "" : "Zero Trust 后台 → Settings → WARP Client → Device tunnel protocol 选 MASQUE",
+  });
+  const globalMode = /mode:\s*warp|warp mode|traffic and dns/i.test(settingsOut);
+  items.push({
+    key: "mode", label: "全局模式",
+    ok: settingsOut ? globalMode : null,
+    current: settingsOut ? (globalMode ? "全局 Traffic and DNS" : "非全局") : "未检测",
+    hint: globalMode ? "" : "为本节点建专用 Device profile，Service mode 选 Gateway with WARP，禁用 Local proxy",
+  });
+  return { ok: items.every(i => i.ok !== false), checkedAt: new Date().toISOString(), items };
 }

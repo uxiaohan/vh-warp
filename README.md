@@ -15,8 +15,8 @@ GHCR：`ghcr.io/uxiaohan/vh-warp`
 - 🖥️ Web 管理 — Liquid Glass 风格界面，端口 `61116`，首次访问设密码
 - 👤 多账号支持 — WARP Free / WARP+（License Key）/ Teams（Zero Trust）
 - 💓 断线自愈 — 内置心跳检测，自动重连、切换账号、失败回滚
-- ✅ 配置检查 — 逐项校验 Zero Trust 后台是否为最佳状态，并给出配置路径
-- 🔑 密钥加密 — API Token 与 WARP+ 密钥 AES-GCM 加密存储，页面不回显
+- ✅ Team 检测 — 每个 Zero Trust 账号卡片本地检测注册/连通/MASQUE/全局模式，异常给出后台调整提示
+- 🔑 密钥加密 — WARP+ 密钥 AES-GCM 加密存储，页面不回显
 - 💾 注册持久化 — WARP 注册状态存数据卷，容器重建不用重新授权
 - 🧩 多架构适配 — amd64 / arm64，服务器、软路由、树莓派均可运行
 - 📜 日志可控 — 自动轮转保留最新 3×10MB，适合低内存环境
@@ -94,15 +94,11 @@ docker compose up -d --build
 
 内存至少预留 1GB（Cloudflare 官方无桌面环境最低要求，低于此 warp-svc 会被 OOM 杀掉）。
 
-## ✅ Cloudflare 配置检查
+## ✅ Team 账号检测
 
-在「设置」页填 Account ID 与 API Token（需 Zero Trust 读取权限），状态页顶部会逐项校验后台配置是否为最佳状态：
+不需要填任何 Cloudflare API Token。账号页每个 Zero Trust 账号卡片上会本地检测：设备注册、隧道连通、MASQUE 协议、全局模式。正常显示「正常」，异常项给出提示和 Zero Trust 后台调整路径，可逐个重新检测。多个 Team 账号各自展示。
 
-- 隧道协议是否为 MASQUE
-- 服务模式是否为全局（Traffic and DNS）
-- 自动连接秒数、分流排除网段等
-
-每项都给出当前值、最佳值和后台配置路径，不达标时持续提示，直到改好。
+添加 Zero Trust 账号时点「添加账号」会直接打开 Cloudflare 授权页，授权后把浏览器跳转的 `com.cloudflare.warp://` 整条链接粘贴回页面提交即可（容器无桌面环境，回调无法自动唤起）。添加后默认自动切换到新账号。
 
 > 为本节点建**专用 Device profile**，不要改团队默认 profile，以免影响其他设备。
 
@@ -124,7 +120,7 @@ docker compose up -d --build
 | 文件 | 内容 |
 | --- | --- |
 | `data/vh-warp.db` | 账号、设置、关键日志（SQLite） |
-| `data/master.key` | 密钥加密主密钥（600 权限），删了已加密的 Token / 密钥无法解密，需重填 |
+| `data/master.key` | 密钥加密主密钥（600 权限），删了已加密的 WARP+ 密钥无法解密，需重填 |
 | `data/warp/` | WARP 注册状态，删了要重新走浏览器授权 |
 
 忘记密码：停容器后删除 `data/vh-warp.db` 中 settings 表的 `admin_password_hash` 行，或直接删除整个 `data` 目录（账号配置与主密钥一并清空），重启后重新设密码。无后门。
