@@ -49,7 +49,7 @@ const GSwitch = defineComponent({
 const view = ref('loading')
 const password = ref(''), password2 = ref('')
 const status = ref(null), accounts = ref([]), logs = ref([])
-const form = ref({ name: '', type: 'zero_trust', team: '', email: '', license_key: '' })
+const form = ref({ name: '', type: 'zero_trust', team: '', license_key: '' })
 const pendingAuth = ref(null) // { accountId, name, authUrl }
 const enrollToken = ref('')
 const pwdForm = ref({ oldPassword: '', newPassword: '' })
@@ -97,7 +97,7 @@ function go(v) { view.value = v; refresh() }
 async function act(path, method = 'POST', body, okText) {
   try {
     const r = await api(path, { method, body: body ? JSON.stringify(body) : undefined })
-    if (r.ok === false) toast('操作未成功，查看日志', 'error')
+    if (r.ok === false) toast(r.error || '操作未成功，查看日志', 'error')
     else if (okText) toast(okText, 'success')
     refresh(); return r
   } catch (e) { toast(e.message, 'error') }
@@ -113,14 +113,14 @@ async function addAccount() {
   try {
     const r = await api('/api/accounts', { method: 'POST', body: JSON.stringify(form.value) })
     const name = form.value.name
-    form.value = { name: '', type: form.value.type, team: '', email: '', license_key: '' }
+    form.value = { name: '', type: form.value.type, team: '', license_key: '' }
     if (r.needsAuth) {
       pendingAuth.value = { accountId: r.id, name, authUrl: r.authUrl || '' }
       if (tab && r.authUrl) tab.location.href = r.authUrl; else if (tab) tab.close()
       toast('已打开 Cloudflare 授权页，授权后粘贴回调链接', 'info')
     } else {
       if (tab) tab.close()
-      toast(r.switched ? `已添加并切换到 ${name}` : `已添加 ${name}，隧道未连通查看日志`, r.switched ? 'success' : 'error')
+      toast(r.switched ? `已添加并切换到 ${name}` : (r.error || `已添加 ${name}，隧道未连通`), r.switched ? 'success' : 'error')
     }
     refresh()
   } catch (e) { if (tab) tab.close(); toast(e.message, 'error') }
@@ -137,7 +137,7 @@ async function switchTo(a) {
       toast('已打开 Cloudflare 授权页，授权后粘贴回调链接')
     } else {
       if (tab) tab.close()
-      toast(r.ok ? `已切换到 ${a.name}` : '切换未成功，已回滚查看日志', r.ok ? 'success' : 'error')
+      toast(r.ok ? `已切换到 ${a.name}` : (r.error || '切换未成功，已回滚'), r.ok ? 'success' : 'error')
     }
     refresh()
   } catch (e) { if (tab) tab.close(); toast(e.message, 'error') }
@@ -150,7 +150,7 @@ async function submitCallback() {
   try {
     const r = await api('/api/warp/registration-token', { method: 'POST', body: JSON.stringify({ tokenUrl: v }) })
     if (r.ok) { toast('授权完成，隧道已连通', 'success'); enrollToken.value = ''; pendingAuth.value = null }
-    else toast('授权提交未成功，查看日志', 'error')
+    else toast('授权提交未成功：回调链接可能已过期，重新切换账号获取新授权链接', 'error')
     refresh()
   } catch (e) { toast(e.message, 'error') }
   finally { busy.value = false }
@@ -240,6 +240,7 @@ onUnmounted(() => clearInterval(timer))
                 <div class="label">探活延迟</div>
                 <div class="big">{{ status.probeMs ? status.probeMs + ' ms' : '—' }}</div>
                 <div class="small">已运行 {{ uptimeText }}</div>
+                <div class="spark"><span v-for="(p, i) in status.probeHistory.slice(-24)" :key="i" :class="{ ok: p.ok }" :style="{ height: (p.ok ? 18 : 6) + 'px' }"></span></div>
               </div>
             </div>
             <div class="card">
@@ -273,7 +274,6 @@ onUnmounted(() => clearInterval(timer))
                 <label class="field"><span>名称</span><input v-model="form.name" placeholder="如 我的 Team 账号"></label>
                 <div class="field"><span>类型</span><GSelect v-model="form.type" :options="typeOptions" /></div>
                 <label v-if="form.type === 'zero_trust'" class="field"><span>团队名</span><input v-model="form.team" placeholder="如 uxiaohan"></label>
-                <label v-if="form.type === 'zero_trust'" class="field"><span>邮箱（可选）</span><input v-model="form.email" placeholder="you@example.com"></label>
                 <label v-if="form.type === 'warp_plus'" class="field wide"><span>WARP+ 许可证密钥</span><input v-model="form.license_key" placeholder="xxxx-xxxx-xxxx"></label>
               </div>
               <div class="actions"><button class="btn primary" :disabled="busy" @click="addAccount">{{ busy ? '处理中…' : '添加账号' }}</button></div>
@@ -303,14 +303,15 @@ onUnmounted(() => clearInterval(timer))
                         <span v-if="a.current" class="tag">当前</span>
                         <span v-if="a.pending" class="tag warn">待授权</span>
                       </div>
-                      <div class="small">{{ typeLabel(a.type) }}{{ a.team ? ' · ' + a.team : '' }}{{ a.email ? ' · ' + a.email : '' }}</div>
+                      <div class="small">{{ typeLabel(a.type) }}{{ a.team ? ' · ' + a.team : '' }}</div>
                     </div>
                     <div class="acc-ops">
                       <span class="switch-label">容灾</span>
                       <GSwitch :model-value="!!a.enabled" @update:model-value="v => toggleEnabled(a, v)" />
                       <button class="btn sm" @click="move(a, -1)">↑</button>
                       <button class="btn sm" @click="move(a, 1)">↓</button>
-                      <button class="btn sm primary" :disabled="busy" @click="switchTo(a)">切换</button>
+                      <button v-if="a.pending" class="btn sm primary" :disabled="busy" @click="switchTo(a)">继续授权</button>
+                      <button v-else class="btn sm primary" :disabled="busy" @click="switchTo(a)">切换</button>
                       <button class="btn sm danger" @click="act('/api/accounts/' + a.id, 'DELETE', null, '账号已删除')">删除</button>
                     </div>
                   </div>
@@ -388,7 +389,7 @@ body { margin: 0; min-height: 100vh; color: #171717; background: #f4f3f0;
 *::-webkit-scrollbar-thumb { background: rgba(0,0,0,.22); border-radius: 999px; border: 2px solid transparent; background-clip: content-box; }
 *::-webkit-scrollbar-track { background: transparent; }
 
-.wrap { max-width: 880px; margin: 0 auto; padding: 36px 24px 128px; }
+.wrap { max-width: 960px; margin: 0 auto; padding: 36px 24px 128px; }
 .stack { display: flex; flex-direction: column; gap: 16px; }
 .card { position: relative; background: #fff; border: 1px solid rgba(0,0,0,.08); border-radius: 20px; padding: 24px;
   box-shadow: 0 1px 2px rgba(0,0,0,.04), 0 12px 32px -16px rgba(0,0,0,.14);
@@ -424,6 +425,10 @@ h2 { font-size: 15px; font-weight: 700; margin: 0; letter-spacing: -.02em; }
 .pill.off .dot { background: #f59e0b; box-shadow: 0 0 0 4px rgba(245,158,11,.15); }
 @keyframes pulse { 0%,100% { transform: scale(1); } 50% { transform: scale(1.3); } }
 .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+.spark { display: flex; align-items: flex-end; gap: 3px; height: 22px; margin-top: 12px; }
+.spark span { flex: 1; border-radius: 3px 3px 0 0; background: rgba(239,68,68,.5); transition: height .3s ease, transform .18s ease; }
+.spark span.ok { background: rgba(34,197,94,.75); }
+.spark span:hover { transform: scaleY(1.25); }
 .label { font-size: 11px; color: #a3a3a3; letter-spacing: .08em; font-weight: 650; text-transform: uppercase; }
 .big { font-size: 27px; font-weight: 750; margin: 8px 0 4px; letter-spacing: -.04em; word-break: break-all; }
 .small { font-size: 12px; color: #737373; }

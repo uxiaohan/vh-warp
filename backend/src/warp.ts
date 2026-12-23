@@ -85,8 +85,8 @@ export function extractAuthUrl(out: string): string {
   return m.find(u => /cloudflareaccess|warp/i.test(u)) || m[0] || "";
 }
 
-export async function registerAccount(acc: Account): Promise<{ ok: boolean; authUrl: string }> {
-  if (!state.available) return { ok: false, authUrl: "" };
+export async function registerAccount(acc: Account): Promise<{ ok: boolean; authUrl: string; error: string }> {
+  if (!state.available) return { ok: false, authUrl: "", error: "WARP 客户端不可用" };
   await warpCli(["registration", "delete"], 15000);
   let r;
   if (acc.type === "zero_trust") {
@@ -101,16 +101,43 @@ export async function registerAccount(acc: Account): Promise<{ ok: boolean; auth
   // 授权链接必须完整出现在日志里（日志接口需登录），否则无头容器无法完成 Zero Trust 注册
   log(r.code === 0 ? "info" : "error", `账号 ${acc.name} 注册: ${r.out.slice(0, 600)}`);
   if (r.code === 0) setSetting("registered_account_id", String(acc.id));
-  return { ok: r.code === 0, authUrl: extractAuthUrl(r.out) };
+  const authUrl = extractAuthUrl(r.out);
+  return { ok: r.code === 0, authUrl, error: r.code === 0 ? "" : (r.out.split("\n").filter(Boolean).pop() || "注册失败").slice(0, 200) };
 }
 
-async function applyGlobalModeAndConnect(): Promise<boolean> {
+export async function warpStatus(): Promise<string> {
+  const r = await warpCli(["status"], 15000);
+  return r.out;
+}
+async function waitConnected(timeoutMs = 45000): Promise<boolean> {
+  const t0 = Date.now();
+  while (Date.now() - t0 < timeoutMs) {
+    const out = await warpStatus();
+    if (/status update:\s*connected/i.test(out) || /^connected$/im.test(out)) return true;
+    if (/unable|error|failed/i.test(out) && Date.now() - t0 > 10000) log("warn", `warp status: ${out.slice(0,160)}`);
+    await Bun.sleep(2000);
+  }
+  return false;
+}
+async function applySplitExclude() {
+  // 局域网/Docker 网段不进隧道，避免代理回环与管理台失联；ZT 受管时命令可能被拒，忽略
+  for (const cidr of ["10.0.0.0/8","172.16.0.0/12","192.168.0.0/16","127.0.0.0/8"]) {
+    await warpCli(["tunnel", "ip", "add", cidr], 10000).catch(() => null);
+  }
+}
+async function applyGlobalModeAndConnect(): Promise<{ ok: boolean; error: string }> {
   await warpCli(["tunnel", "protocol", "set", "MASQUE"], 15000);
-  await warpCli(["mode", "warp"], 15000); // 全局 Traffic and DNS，非 Local proxy
+  await warpCli(["mode", "warp"], 15000);
+  await applySplitExclude();
   const r = await warpCli(["connect"], 30000);
   log("info", `warp connect: ${r.out.slice(0, 200)}`);
-  await Bun.sleep(3000);
-  return probe();
+  if (!(await waitConnected())) return { ok: false, error: "隧道未就绪：warp-cli status 未变为 Connected，检查网络/UDP 是否被拦" };
+  // 隧道刚连通时路由/DNS 还在收敛，探活重试多次再判失败
+  for (let i = 0; i < 5; i++) {
+    if (await probe()) return { ok: true, error: "" };
+    await Bun.sleep(3000);
+  }
+  return { ok: false, error: "隧道已 Connected 但探活未拿到 warp=on，检查分流排除与出口" };
 }
 
 export async function hasRegistration(): Promise<boolean> {
@@ -124,7 +151,9 @@ export async function submitRegistrationToken(tokenUrl: string): Promise<boolean
   const r = await warpCli(["registration", "token", tokenUrl], 30000);
   log(r.code === 0 ? "info" : "error", `注册令牌提交: code=${r.code}`);
   if (r.code !== 0) return false;
-  const ok = await applyGlobalModeAndConnect();
+  const res = await applyGlobalModeAndConnect();
+  const ok = res.ok;
+  if (!ok) log("error", `授权后连接失败: ${res.error}`);
   if (ok && state.pendingAccountId) {
     state.currentAccountId = state.pendingAccountId;
     setSetting("current_account_id", String(state.pendingAccountId));
@@ -143,14 +172,16 @@ export async function connectWarp(acc?: Account, forceRegister = false): Promise
       && await hasRegistration();
     if (reuse) log("info", `复用已有注册: ${acc.name}`);
     else if (!(await registerAccount(acc)).ok) return false;
-    const connected = await applyGlobalModeAndConnect();
+    const res = await applyGlobalModeAndConnect();
+    const connected = res.ok;
+    if (!connected) log("error", `连接失败: ${res.error}`);
     if (connected) {
       state.currentAccountId = acc.id;
       setSetting("current_account_id", String(acc.id));
     }
     return connected;
   }
-  return applyGlobalModeAndConnect();
+  return (await applyGlobalModeAndConnect()).ok;
 }
 
 export async function disconnectWarp() {
@@ -207,7 +238,7 @@ export async function switchAccount(id: number, force = false): Promise<boolean>
 
 // 探活：自写 SOCKS5 握手走本地 61111 代理，HTTP GET Cloudflare trace，必须 warp=on。
 // 不用 curl 外部进程，不用 Bun fetch（不支持 SOCKS5）。
-export function probeViaSocks(proxyPort: number, timeoutMs = 10000): Promise<{ ok: boolean; ip: string; warpOn: boolean }> {
+export function probeViaSocks(proxyPort: number, timeoutMs = 10000, targetHost = "1.1.1.1"): Promise<{ ok: boolean; ip: string; warpOn: boolean }> {
   return new Promise((resolve) => {
     let done = false;
     const finish = (r: { ok: boolean; ip: string; warpOn: boolean }) => {
@@ -229,7 +260,7 @@ export function probeViaSocks(proxyPort: number, timeoutMs = 10000): Promise<{ o
               if (buf[0] !== 5 || buf[1] !== 0) throw new Error("socks greet");
               buf = buf.subarray(2);
               stage = 1;
-              const host = Buffer.from("www.cloudflare.com");
+              const host = Buffer.from(targetHost);
               const req = Buffer.concat([
                 Buffer.from([5, 1, 0, 3, host.length]), host,
                 Buffer.from([0, 80]),
@@ -243,7 +274,7 @@ export function probeViaSocks(proxyPort: number, timeoutMs = 10000): Promise<{ o
               if (buf.length < 4 + addrLen + 2) return;
               buf = buf.subarray(4 + addrLen + 2);
               stage = 2;
-              s.write("GET /cdn-cgi/trace HTTP/1.1\r\nHost: www.cloudflare.com\r\nConnection: close\r\n\r\n");
+              s.write(`GET /cdn-cgi/trace HTTP/1.1\r\nHost: ${targetHost}\r\nConnection: close\r\n\r\n`);
             } else {
               const text = buf.toString();
               if (text.includes("warp=") || text.length > 4096) {
@@ -270,7 +301,10 @@ export function probeViaSocks(proxyPort: number, timeoutMs = 10000): Promise<{ o
 export async function probe(): Promise<boolean> {
   const proxyPort = parseInt(process.env.PROXY_PORT || "61111");
   const t0 = Date.now();
-  const r = await probeViaSocks(proxyPort);
+  // 注意：www.cloudflare.com:80/cdn-cgi/trace 会 301 跳 HTTPS 且无 warp= 字段，
+  // 旧探活因此必失败并触发重连循环。1.1.1.1 的 trace 走 HTTP 直接返回 warp=on。
+  let r = await probeViaSocks(proxyPort, 10000, "1.1.1.1");
+  if (!r.ok) r = await probeViaSocks(proxyPort, 10000, "one.one.one.one");
   state.probeMs = Date.now() - t0;
   state.warpOn = r.warpOn;
   if (r.ip) state.exitIp = r.ip;
@@ -283,6 +317,7 @@ export async function probe(): Promise<boolean> {
 }
 
 let schedulerRunning = false;
+let lastReconnectAt = 0;
 let ticking = false;
 export function startScheduler() {
   if (schedulerRunning) return;
@@ -303,7 +338,16 @@ export function startScheduler() {
       if (ok) { state.failStreak = 0; state.allFailed = false; return; }
       state.failStreak++;
       log("warn", `探活失败 #${state.failStreak}`);
+      const statusOut = await warpStatus();
+      const tunnelUp = /status update:\s*connected/i.test(statusOut);
+      if (tunnelUp && state.failStreak < 3) {
+        // 隧道 Connected 但探活偶发失败：不立刻断开，避免 connect/断开循环抖动
+        log("warn", "隧道 Connected，探活失败先观察不重连");
+        return;
+      }
       if (state.failStreak <= 3) {
+        if (Date.now() - lastReconnectAt < 5 * 60 * 1000) { log("warn", "重连冷却中（5 分钟内只重连一次）"); return; }
+        lastReconnectAt = Date.now();
         log("info", "尝试重连 warp");
         await disconnectWarp();
         await connectWarp();
@@ -330,16 +374,16 @@ export function startScheduler() {
 
 // 添加/切换统一入口：注册后若需浏览器授权（Zero Trust），返回 authUrl 且不回滚，
 // 等用户粘贴 com.cloudflare.warp:// 回调后由 submitRegistrationToken 完成切换。
-export async function activateAccount(id: number): Promise<{ ok: boolean; needsAuth: boolean; authUrl: string }> {
+export async function activateAccount(id: number): Promise<{ ok: boolean; needsAuth: boolean; authUrl: string; error: string }> {
   const acc = getAccount(id);
-  if (!acc) return { ok: false, needsAuth: false, authUrl: "" };
+  if (!acc) return { ok: false, needsAuth: false, authUrl: "", error: "账号不存在" };
   if (!state.available) {
     // 本地开发无 warp 客户端：仍记录为当前账号，方便 UI 联调
     state.currentAccountId = id;
     setSetting("current_account_id", String(id));
-    return { ok: false, needsAuth: false, authUrl: "" };
+    return { ok: false, needsAuth: false, authUrl: "", error: "WARP 客户端不可用，账号已保存未启用" };
   }
-  if (switching) return { ok: false, needsAuth: false, authUrl: "" };
+  if (switching) return { ok: false, needsAuth: false, authUrl: "", error: "账号切换进行中" };
   switching = true;
   const prevId = state.currentAccountId;
   try {
@@ -350,29 +394,32 @@ export async function activateAccount(id: number): Promise<{ ok: boolean; needsA
     if (!reuse) {
       const reg = await registerAccount(acc);
       authUrl = reg.authUrl;
-      if (!reg.ok && !authUrl) throw new Error("register failed");
-      if (acc.type === "zero_trust" && authUrl && !(await hasRegistration())) {
+      if (acc.type === "zero_trust" && authUrl) {
         state.pendingAccountId = id;
+        setSetting("pending_account_id", String(id));
         log("info", `账号 ${acc.name} 待浏览器授权`);
-        return { ok: false, needsAuth: true, authUrl };
+        return { ok: false, needsAuth: true, authUrl, error: "" };
       }
+      if (!reg.ok) throw new Error(reg.error || "注册失败");
     }
-    const ok = await applyGlobalModeAndConnect();
+    const res = await applyGlobalModeAndConnect();
     lastSwitchAt = Date.now();
-    if (ok) {
+    if (res.ok) {
       state.currentAccountId = id;
       state.pendingAccountId = null;
+      setSetting("pending_account_id", "");
       setSetting("current_account_id", String(id));
-      return { ok: true, needsAuth: false, authUrl: "" };
+      return { ok: true, needsAuth: false, authUrl: "", error: "" };
     }
-    throw new Error("probe failed");
-  } catch {
-    log("error", `启用 ${acc.name} 失败，回滚旧账号`);
+    throw new Error(res.error || "探活失败");
+  } catch (e: any) {
+    const reason = String(e?.message || e);
+    log("error", `启用 ${acc.name} 失败: ${reason}，回滚旧账号`);
     if (prevId && prevId !== id) {
       const prev = getAccount(prevId);
       if (prev) { await disconnectWarp(); await connectWarp(prev, true); }
     }
-    return { ok: false, needsAuth: false, authUrl: "" };
+    return { ok: false, needsAuth: false, authUrl: "", error: reason };
   } finally { switching = false; }
 }
 

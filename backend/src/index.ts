@@ -98,7 +98,7 @@ app.post("/api/status/probe", async (c) => c.json({ ok: await probe(), exitIp: s
 
 // ---------- 账号 ----------
 function maskAccount(a: any) {
-  return { ...a, license_key: a.license_key ? "••••••" : "" };
+  const { email, ...rest } = a; return { ...rest, license_key: a.license_key ? "••••••" : "" };
 }
 app.get("/api/accounts", async (c) => {
   const list = listAccounts();
@@ -121,24 +121,29 @@ app.post("/api/accounts", async (c) => {
     return c.json({ error: "名称和类型必填" }, 400);
   if (b.type === "zero_trust" && !b.team) return c.json({ error: "Zero Trust 需填团队名" }, 400);
   const maxP = (db.query("SELECT COALESCE(MAX(priority),-1) AS m FROM accounts").get() as any).m;
-  const r = db.query("INSERT INTO accounts(name,type,team,email,license_key,enabled,priority) VALUES(?,?,?,?,?,1,?)")
-    .run(b.name, b.type, b.team || "", b.email || "", b.license_key ? await encryptSecret(b.license_key) : "", maxP + 1);
+  const r = db.query("INSERT INTO accounts(name,type,team,license_key,enabled,priority) VALUES(?,?,?,?,1,?)")
+    .run(b.name, b.type, b.team || "", b.license_key ? await encryptSecret(b.license_key) : "", maxP + 1);
   const id = Number(r.lastInsertRowid);
   log("info", `添加账号: ${b.name} (${b.type})，自动切换`);
   const act = await activateAccount(id);
-  return c.json({ ok: true, id, switched: act.ok, needsAuth: act.needsAuth, authUrl: act.authUrl });
+  // 事务性：ZT 硬失败（无授权链接）不留记录；待授权保留记录并明确状态
+  if (!act.ok && !act.needsAuth && b.type === "zero_trust") {
+    db.query("DELETE FROM accounts WHERE id=?").run(id);
+    return c.json({ ok: false, error: act.error || "Zero Trust 注册失败" }, 502);
+  }
+  return c.json({ ok: true, id, switched: act.ok, needsAuth: act.needsAuth, authUrl: act.authUrl, error: act.error || "" });
 });
 app.post("/api/accounts/:id/switch", async (c) => {
   const r = await activateAccount(parseInt(c.req.param("id")));
-  return c.json({ ok: r.ok, needsAuth: r.needsAuth, authUrl: r.authUrl });
+  return c.json({ ok: r.ok, needsAuth: r.needsAuth, authUrl: r.authUrl, error: r.error || "" });
 });
 app.put("/api/accounts/:id", async (c) => {
   const id = parseInt(c.req.param("id"));
   const b = await c.req.json().catch(() => ({}));
   const acc = getAccount(id);
   if (!acc) return c.json({ error: "账号不存在" }, 404);
-  db.query("UPDATE accounts SET name=?,team=?,email=?,enabled=?,priority=? WHERE id=?")
-    .run(b.name ?? acc.name, b.team ?? acc.team, b.email ?? acc.email,
+  db.query("UPDATE accounts SET name=?,team=?,enabled=?,priority=? WHERE id=?")
+    .run(b.name ?? acc.name, b.team ?? acc.team,
          b.enabled !== undefined ? (b.enabled ? 1 : 0) : acc.enabled,
          b.priority ?? acc.priority, id);
   if (b.license_key) db.query("UPDATE accounts SET license_key=? WHERE id=?").run(await encryptSecret(b.license_key), id);
@@ -190,6 +195,8 @@ startProxy(PROXY_PORT);
 await ensureSvc();
 const savedId = parseInt(getSetting("current_account_id", "0"));
 if (savedId) state.currentAccountId = savedId;
+const pendingId = parseInt(getSetting("pending_account_id", "0"));
+if (pendingId) state.pendingAccountId = pendingId;
 const first = (savedId && getAccount(savedId)) || listAccounts().find(a => a.enabled);
 if (state.available && first) connectWarp(first).catch(() => {});
 startScheduler();
