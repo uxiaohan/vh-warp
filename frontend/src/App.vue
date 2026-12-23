@@ -55,7 +55,22 @@ const enrollToken = ref('')
 const pwdForm = ref({ oldPassword: '', newPassword: '' })
 const logFilter = ref('all'), logQuery = ref('')
 const busy = ref(false)
-let timer = null
+const loading = ref(null) // { text } 全屏遮罩，防重复点击
+let loadingCount = 0, loadingStart = 0, timer = null
+async function withLoading(text, fn) {
+  if (loadingCount === 0) { loading.value = { text }; loadingStart = Date.now() }
+  else if (loading.value) loading.value.text = text
+  loadingCount++; busy.value = true
+  try { return await fn() }
+  finally {
+    loadingCount--
+    if (loadingCount === 0) {
+      const wait = Math.max(0, 300 - (Date.now() - loadingStart)) // 最小显示 300ms 防闪烁
+      if (wait) await new Promise(r => setTimeout(r, wait))
+      loading.value = null; busy.value = false
+    }
+  }
+}
 
 async function api(path, opts = {}) {
   const res = await fetch(path, { headers: { 'Content-Type': 'application/json' }, ...opts })
@@ -94,13 +109,16 @@ async function refresh() {
   } catch {}
 }
 function go(v) { view.value = v; refresh() }
-async function act(path, method = 'POST', body, okText) {
-  try {
-    const r = await api(path, { method, body: body ? JSON.stringify(body) : undefined })
-    if (r.ok === false) toast(r.error || '操作未成功，查看日志', 'error')
-    else if (okText) toast(okText, 'success')
-    refresh(); return r
-  } catch (e) { toast(e.message, 'error') }
+async function act(path, method = 'POST', body, okText, loadingText = '正在处理…') {
+  if (loading.value) return
+  return withLoading(loadingText, async () => {
+    try {
+      const r = await api(path, { method, body: body ? JSON.stringify(body) : undefined })
+      if (r.ok === false) toast(r.error || '操作未成功，查看日志', 'error')
+      else if (okText) toast(okText, 'success')
+      await refresh(); return r
+    } catch (e) { toast(e.message, 'error') }
+  })
 }
 
 /* 添加账号：内嵌表单，ZT 直接跳授权，添加后默认切换 */
@@ -108,8 +126,9 @@ async function addAccount() {
   if (!form.value.name.trim()) return toast('请填写账号名称', 'error')
   if (form.value.type === 'zero_trust' && !form.value.team.trim()) return toast('请填写团队名', 'error')
   // 同步打开空白标签，避免弹窗拦截；拿到授权链接后跳转
+  if (loading.value) return
   const tab = form.value.type === 'zero_trust' ? window.open('about:blank', '_blank') : null
-  busy.value = true
+  return withLoading('正在添加账号…', async () => {
   try {
     const r = await api('/api/accounts', { method: 'POST', body: JSON.stringify(form.value) })
     const name = form.value.name
@@ -124,11 +143,12 @@ async function addAccount() {
     }
     refresh()
   } catch (e) { if (tab) tab.close(); toast(e.message, 'error') }
-  finally { busy.value = false }
+  })
 }
 async function switchTo(a) {
+  if (loading.value) return
   const tab = a.type === 'zero_trust' ? window.open('about:blank', '_blank') : null
-  busy.value = true
+  return withLoading(`正在切换到 ${a.name}…`, async () => {
   try {
     const r = await api(`/api/accounts/${a.id}/switch`, { method: 'POST' })
     if (r.needsAuth) {
@@ -141,19 +161,20 @@ async function switchTo(a) {
     }
     refresh()
   } catch (e) { if (tab) tab.close(); toast(e.message, 'error') }
-  finally { busy.value = false }
+  })
 }
 async function submitCallback() {
   const v = enrollToken.value.trim()
   if (!v.startsWith('com.cloudflare.warp://')) return toast('请粘贴 com.cloudflare.warp:// 开头的整条链接', 'error')
-  busy.value = true
+  if (loading.value) return
+  return withLoading('正在提交授权…', async () => {
   try {
     const r = await api('/api/warp/registration-token', { method: 'POST', body: JSON.stringify({ tokenUrl: v }) })
     if (r.ok) { toast('授权完成，隧道已连通', 'success'); enrollToken.value = ''; pendingAuth.value = null }
     else toast('授权提交未成功：回调链接可能已过期，重新切换账号获取新授权链接', 'error')
     refresh()
   } catch (e) { toast(e.message, 'error') }
-  finally { busy.value = false }
+  })
 }
 async function move(acc, dir) {
   const list = [...accounts.value]
@@ -168,12 +189,18 @@ async function toggleEnabled(a, v) {
   catch (e) { toast(e.message, 'error') }
 }
 async function recheckTeam(a) {
+  if (loading.value) return
+  return withLoading('正在检测 Team 账号…', async () => {
   try { a.teamCheck = await api(`/api/accounts/${a.id}/team-check`, { method: 'POST' }); toast(a.teamCheck.ok ? `${a.name} Team 检测正常` : `${a.name} Team 检测有异常项`, a.teamCheck.ok ? 'success' : 'error') }
   catch (e) { toast(e.message, 'error') }
+  })
 }
 async function changePwd() {
+  if (loading.value) return
+  return withLoading('正在修改密码…', async () => {
   try { await api('/api/auth/change-password', { method: 'POST', body: JSON.stringify(pwdForm.value) }); toast('密码已修改', 'success'); pwdForm.value = { oldPassword: '', newPassword: '' } }
   catch (e) { toast(e.message, 'error') }
+  })
 }
 const typeLabel = t => ({ zero_trust: 'Zero Trust', consumer: '普通免费', warp_plus: 'WARP+' }[t] || t)
 const typeOptions = [
@@ -201,6 +228,16 @@ onUnmounted(() => clearInterval(timer))
         <span>{{ t.text }}</span>
       </div>
     </div>
+
+    <transition name="overlay">
+      <div v-if="loading" class="loading-overlay" role="alert" aria-busy="true">
+        <div class="loading-card">
+          <span class="spinner"></span>
+          <div class="loading-text">{{ loading.text }}</div>
+          <div class="loading-sub">请稍候，不要重复点击</div>
+        </div>
+      </div>
+    </transition>
 
     <transition name="fade" mode="out-in">
       <div v-if="view === 'loading'" key="loading" class="card auth center">加载中…</div>
@@ -258,10 +295,10 @@ onUnmounted(() => clearInterval(timer))
                 </div>
               </div>
               <div class="actions">
-                <button class="btn primary" @click="act('/api/warp/restart', 'POST', null, 'WARP 已重启')">重启 WARP</button>
-                <button class="btn" @click="act('/api/warp/connect', 'POST', null, '已连接')">连接</button>
-                <button class="btn" @click="act('/api/warp/disconnect', 'POST', null, '已断开')">断开</button>
-                <button class="btn" @click="act('/api/status/probe', 'POST', null, '探活完成')">立即探活</button>
+                <button class="btn primary" @click="act('/api/warp/restart', 'POST', null, 'WARP 已重启', '正在重启 WARP…')">重启 WARP</button>
+                <button class="btn" @click="act('/api/warp/connect', 'POST', null, '已连接', '正在连接…')">连接</button>
+                <button class="btn" @click="act('/api/warp/disconnect', 'POST', null, '已断开', '正在断开…')">断开</button>
+                <button class="btn" @click="act('/api/status/probe', 'POST', null, '探活完成', '正在探活…')">立即探活</button>
               </div>
             </div>
           </section>
@@ -312,7 +349,7 @@ onUnmounted(() => clearInterval(timer))
                       <button class="btn sm" @click="move(a, 1)">↓</button>
                       <button v-if="a.pending" class="btn sm primary" :disabled="busy" @click="switchTo(a)">继续授权</button>
                       <button v-else class="btn sm primary" :disabled="busy" @click="switchTo(a)">切换</button>
-                      <button class="btn sm danger" @click="act('/api/accounts/' + a.id, 'DELETE', null, '账号已删除')">删除</button>
+                      <button class="btn sm danger" @click="act('/api/accounts/' + a.id, 'DELETE', null, '账号已删除', '正在删除账号…')">删除</button>
                     </div>
                   </div>
                   <div v-if="a.type === 'zero_trust' && a.teamCheck" class="team-check">
@@ -402,6 +439,21 @@ body { margin: 0; min-height: 100vh; color: #171717; background: #f4f3f0;
 .fade-leave-to { opacity: 0; transform: translateY(-6px); }
 .pop-enter-active, .pop-leave-active { transition: opacity .2s ease, transform .2s ease; transform-origin: top center; }
 .pop-enter-from, .pop-leave-to { opacity: 0; transform: scale(.97) translateY(-4px); }
+
+/* 全屏 Loading：暖灰毛玻璃遮罩 */
+.loading-overlay { position: fixed; inset: 0; z-index: 90; display: grid; place-items: center;
+  background: rgba(244,243,240,.62); backdrop-filter: blur(10px) saturate(150%);
+  -webkit-backdrop-filter: blur(10px) saturate(150%); cursor: wait; }
+.overlay-enter-active, .overlay-leave-active { transition: opacity .22s ease; }
+.overlay-enter-from, .overlay-leave-to { opacity: 0; }
+.loading-card { display: flex; flex-direction: column; align-items: center; gap: 14px; padding: 32px 44px;
+  background: rgba(255,255,255,.92); border: 1px solid rgba(0,0,0,.08); border-radius: 24px;
+  box-shadow: 0 24px 56px -20px rgba(0,0,0,.35); animation: rise .28s ease both; }
+.spinner { width: 40px; height: 40px; border-radius: 50%; border: 3.5px solid rgba(0,0,0,.1);
+  border-top-color: #171717; animation: spin .75s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+.loading-text { font-size: 15px; font-weight: 700; letter-spacing: -.02em; }
+.loading-sub { font-size: 12px; color: #737373; margin-top: -8px; }
 
 /* Toast：黑胶囊 */
 .toasts { position: fixed; top: 20px; left: 50%; transform: translateX(-50%); z-index: 100; display: flex; flex-direction: column; align-items: center; gap: 8px; width: min(92vw, 460px); pointer-events: none; }
