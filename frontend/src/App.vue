@@ -78,7 +78,7 @@ onUnmounted(() => clearInterval(timer))
     <div v-if="view === 'loading'" class="card center">加载中…</div>
 
     <div v-else-if="view === 'setup' || view === 'login'" class="card auth">
-      <h1>WARP 节点管理</h1>
+      <h1>vh-warp</h1>
       <p v-if="view === 'setup'">首次访问，请设置管理员密码（最少 8 位）</p>
       <input v-model="password" type="password" placeholder="密码" @keyup.enter="view === 'setup' ? setup() : login()">
       <input v-if="view === 'setup'" v-model="password2" type="password" placeholder="再次输入密码" @keyup.enter="setup()">
@@ -89,7 +89,7 @@ onUnmounted(() => clearInterval(timer))
     <template v-else>
       <header>
         <div>
-          <h1>WARP 节点</h1>
+          <h1>vh-warp</h1>
           <div class="sub">{{ status?.currentAccount ? status.currentAccount.name + ' · ' : '' }}MASQUE · 全局模式</div>
         </div>
         <div class="pill" :class="{ off: !status?.warpOn }"><span class="dot"></span>{{ status?.warpOn ? '已连接' : '未连接' }}</div>

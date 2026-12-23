@@ -186,7 +186,7 @@ export async function switchAccount(id: number, force = false): Promise<boolean>
   }
 }
 
-// 探活：自写 SOCKS5 握手走本地 1080 代理，HTTP GET Cloudflare trace，必须 warp=on。
+// 探活：自写 SOCKS5 握手走本地 61111 代理，HTTP GET Cloudflare trace，必须 warp=on。
 // 不用 curl 外部进程，不用 Bun fetch（不支持 SOCKS5）。
 export function probeViaSocks(proxyPort: number, timeoutMs = 10000): Promise<{ ok: boolean; ip: string; warpOn: boolean }> {
   return new Promise((resolve) => {
@@ -249,7 +249,7 @@ export function probeViaSocks(proxyPort: number, timeoutMs = 10000): Promise<{ o
 }
 
 export async function probe(): Promise<boolean> {
-  const proxyPort = parseInt(process.env.PROXY_PORT || "1080");
+  const proxyPort = parseInt(process.env.PROXY_PORT || "61111");
   const r = await probeViaSocks(proxyPort);
   state.warpOn = r.warpOn;
   if (r.ip) state.exitIp = r.ip;

@@ -1,5 +1,5 @@
 {
-  "name": "warp-node-frontend",
+  "name": "vh-warp-frontend",
   "type": "module",
   "scripts": { "dev": "vite", "build": "vite build" },
   "dependencies": { "vue": "^3.5.0" },

@@ -3,7 +3,7 @@
   "configVersion": 1,
   "workspaces": {
     "": {
-      "name": "warp-node-backend",
+      "name": "vh-warp-backend",
       "dependencies": {
         "hono": "^4.6.0",
       },

@@ -2,7 +2,7 @@ import { Database } from "bun:sqlite";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 
-const dbPath = process.env.DB_PATH || "/data/warp-node.db";
+const dbPath = process.env.DB_PATH || "/data/vh-warp.db";
 mkdirSync(dirname(dbPath), { recursive: true });
 export const db = new Database(dbPath, { create: true });
 db.exec("PRAGMA journal_mode=WAL;");

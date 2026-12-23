@@ -3,7 +3,7 @@
   "configVersion": 1,
   "workspaces": {
     "": {
-      "name": "warp-node-frontend",
+      "name": "vh-warp-frontend",
       "dependencies": {
         "vue": "^3.5.0",
       },

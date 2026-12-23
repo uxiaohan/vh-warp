@@ -1,5 +1,5 @@
 {
-  "name": "warp-node-backend",
+  "name": "vh-warp-backend",
   "type": "module",
   "scripts": { "start": "bun run src/index.ts" },
   "dependencies": { "hono": "^4.6.0" }

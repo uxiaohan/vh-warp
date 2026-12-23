@@ -7,8 +7,8 @@ import { startProxy } from "./proxy";
 import { state, ensureSvc, connectWarp, disconnectWarp, restartWarp, switchAccount, startScheduler, probe, submitRegistrationToken } from "./warp";
 import { runCfCheck, getCfCheck, startCfCheckScheduler } from "./cfcheck";
 
-const WEB_PORT = parseInt(process.env.WEB_PORT || "8080");
-const PROXY_PORT = parseInt(process.env.PROXY_PORT || "1080");
+const WEB_PORT = parseInt(process.env.WEB_PORT || "61116");
+const PROXY_PORT = parseInt(process.env.PROXY_PORT || "61111");
 const DIST = process.env.FRONTEND_DIST || new URL("../../frontend/dist", import.meta.url).pathname;
 
 const app = new Hono();
@@ -190,6 +190,6 @@ const first = (savedId && getAccount(savedId)) || listAccounts().find(a => a.ena
 if (state.available && first) connectWarp(first).catch(() => {});
 startScheduler();
 startCfCheckScheduler();
-log("info", `warp-node 启动: web=${WEB_PORT} proxy=${PROXY_PORT}`);
+log("info", `vh-warp 启动: web=${WEB_PORT} proxy=${PROXY_PORT}`);
 
 export default { port: WEB_PORT, hostname: "0.0.0.0", fetch: app.fetch };

@@ -21,7 +21,7 @@ v3 把内部 Local proxy 模式当默认推荐是错的，国内环境下它有�
 因此 v3.1 改为**双模式、默认全局**：
 
 - **默认：Traffic and DNS 全局模式**（容器网络命名空间内 TUN，
-  bridge 网络不变，只暴露 1080+8080）。MASQUE 可回退 TCP 443，
+  bridge 网络不变，只暴露 61111+61116）。MASQUE 可回退 TCP 443，
   国内 UDP 不通时仍有路；代价是需要 NET_ADMIN + /dev/net/tun，
   且 split tunnel 必须排除局域网/Docker 网段保入站回程。
 - **可选：Local proxy 模式**。仅当用户宽带 UDP/HTTP3 实测稳定、
@@ -59,13 +59,13 @@ API Token 加密密钥不能只由管理员密码派生，否则容器重启后
 | 资源 | 512MB 限制 | 实测目标常驻 <128MB，限制 256MB |
 
 ## 2. 架构（不变的约束）
-- bridge 网络，禁 host，只暴露 1080 代理 + 8080 Web
+- bridge 网络，禁 host，只暴露 61111 代理 + 61116 Web
 - Bun+Hono+SQLite 后端，Vue3+Vite 前端，Hono 托管静态产物
 - 多账号容灾、CF 配置强制检查、首次设密/密码登录（同 v2 第 4/8/9 节）
 
 ```
-设备 ─▶ :1080 代理(Bun) ─▶ warp 隧道（默认全局 TUN / 可选本机 40000 Proxy）─▶ MASQUE ─▶ 边缘
-浏览器 ─▶ :8080 Hono (Vue3 产物 + API + 调度 + 探活 + CF 检查)
+设备 ─▶ :61111 代理(Bun) ─▶ warp 隧道（默认全局 TUN / 可选本机 40000 Proxy）─▶ MASQUE ─▶ 边缘
+浏览器 ─▶ :61116 Hono (Vue3 产物 + API + 调度 + 探活 + CF 检查)
 ```
 
 ## 3. 稳定性设计
