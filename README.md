@@ -85,7 +85,7 @@ docker compose up -d --build
 2. 👤 加账号 — 在「账号」页添加 Zero Trust / 普通免费 / WARP+ 账号，点「切换」启用；列表顺序即容灾优先级，可用 ↑↓ 调整。
 3. 🏢 Zero Trust 首次授权 — 切换到 Zero Trust 账号后，到「日志」页打开授权链接，浏览器登录成功后在成功页查看源代码，复制 `com.cloudflare.warp://` 开头的链接，粘贴到账号页「Zero Trust 授权完成」提交。授权只需一次，之后重启复用。
 4. 📱 设备填代理 — 手机 / 电脑代理填 `<局域网IP>:61111`，协议选 SOCKS5 或 HTTP 均可。
-5. 📊 看状态 — 状态页显示隧道是否连接、出口 IP 及出口地（以 Cloudflare trace 的国家 + 机房城市为准，如「美国 · LAX 洛杉矶」，ISP 为 Cloudflare；离线 ip2region 库仅作参考，anycast 网段估算与出口冲突时不展示）、当前账号、探活历史；可手动重启 WARP、连接、断开、立即探活。
+5. 📊 看状态 — 状态页显示隧道是否连接、出口 IP 及出口国家（Cloudflare trace 的国家 + 机房，如「美国 · LAX 洛杉矶」，ISP 为 Cloudflare，不用 IP 数据库）、当前账号、探活历史；可手动重启 WARP、连接、断开、立即探活。
 
 ## 💻 运行环境
 

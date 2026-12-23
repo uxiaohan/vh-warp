@@ -1,8 +1,0 @@
-vh-warp 第三方数据声明
-
-IP 归属地离线库 ip2region_v4.xdb 来自 ip2region 项目
-(https://github.com/lionsoul2014/ip2region)，Apache License 2.0，
-构建镜像时下载嵌入，未做修改。查询器为本项目按 xdb 格式规范自研。
-
-在线归属地兜底使用 ip-api.com 免费接口（离线未命中/IPv6 时，
-结果缓存，IP 不变不重复查询）。
