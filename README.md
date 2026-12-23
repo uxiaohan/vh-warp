@@ -42,6 +42,9 @@ services:
     ports:
       - "61111:61111"   # 代理（SOCKS5 + HTTP）
       - "61116:61116"   # Web 管理
+    # 必须显式指定 DNS：默认 Docker 内嵌 DNS 127.0.0.11 查询绕过隧道（泄漏/污染）
+    dns: [1.1.1.1, 1.0.0.1, 223.5.5.5]
+    dns_opt: ["timeout:2", "attempts:1"]
     cap_add:
       - NET_ADMIN
     devices:

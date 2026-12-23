@@ -3,6 +3,7 @@
 // 容器内 DNS 由 WARP 隧道接管（Traffic and DNS），不本地直连解析。
 // 背压：write 部分写入时排队，drain 时续写，队列超 256KB 暂停读源端。
 
+import { log } from "./db";
 const HIGH_WATER = 256 * 1024;
 
 interface Pipe {
@@ -69,7 +70,8 @@ async function connectUpstream(host: string, port: number, client: any, state: C
     onReady(true);
     for (const p of state.pending) pipeWrite(state.toUp, up, client, p);
     state.pending = [];
-  } catch {
+  } catch (e: any) {
+    log("warn", `代理出站失败 ${host}:${port} ${String(e?.code || e?.message || e).slice(0, 120)}`);
     state.stage = "relay";
     onReady(false);
     try { client.end(); } catch {}

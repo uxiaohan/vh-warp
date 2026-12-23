@@ -4,7 +4,7 @@ import { serveStatic } from "hono/bun";
 import { db, getSetting, setSetting, log, getLogs, listAccounts, getAccount } from "./db";
 import { encryptSecret } from "./crypto";
 import { startProxy } from "./proxy";
-import { state, ensureSvc, connectWarp, disconnectWarp, restartWarp, switchAccount, startScheduler, probe, submitRegistrationToken, activateAccount, teamCheck } from "./warp";
+import { state, ensureSvc, checkResolvConf, connectWarp, disconnectWarp, restartWarp, switchAccount, startScheduler, probe, submitRegistrationToken, activateAccount, teamCheck } from "./warp";
 
 const WEB_PORT = parseInt(process.env.WEB_PORT || "61116");
 const PROXY_PORT = parseInt(process.env.PROXY_PORT || "61111");
@@ -85,7 +85,7 @@ app.post("/api/auth/change-password", async (c) => {
 app.get("/api/status", async (c) => {
   const acc = state.currentAccountId ? getAccount(state.currentAccountId) : null;
   return c.json({
-    available: state.available, connected: state.connected, warpOn: state.warpOn,
+    available: state.available, connected: state.connected, warpOn: state.warpOn, warpValue: state.warpValue,
     exitIp: state.exitIp, currentAccount: acc ? { id: acc.id, name: acc.name, type: acc.type } : null,
     uptimeSec: Math.floor((Date.now() - state.startedAt) / 1000),
     lastProbeAt: state.lastProbeAt, lastProbeOk: state.lastProbeOk,
@@ -94,7 +94,7 @@ app.get("/api/status", async (c) => {
     webPort: WEB_PORT, proxyPort: PROXY_PORT,
   });
 });
-app.post("/api/status/probe", async (c) => c.json({ ok: await probe(), exitIp: state.exitIp, warpOn: state.warpOn }));
+app.post("/api/status/probe", async (c) => c.json({ ok: await probe(), exitIp: state.exitIp, warpOn: state.warpOn, warpValue: state.warpValue }));
 
 // ---------- 账号 ----------
 function maskAccount(a: any) {
@@ -191,6 +191,11 @@ if (process.argv.includes("--healthcheck")) {
     process.exit(r.ok ? 0 : 1);
   } catch { process.exit(1); }
 }
+// 探活/出口检测必须直连走隧道：清掉代理环境变量，防 fetch 绕代理环路或误判 warp=off
+for (const k of ["http_proxy","https_proxy","HTTP_PROXY","HTTPS_PROXY","all_proxy","ALL_PROXY"]) {
+  if (process.env[k]) { log("warn", `清除代理环境变量 ${k}（探活须直连隧道）`); delete process.env[k]; }
+}
+checkResolvConf();
 startProxy(PROXY_PORT);
 await ensureSvc();
 const savedId = parseInt(getSetting("current_account_id", "0"));

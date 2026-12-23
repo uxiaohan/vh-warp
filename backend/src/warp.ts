@@ -1,6 +1,7 @@
 import { log, listAccounts, getAccount, getSetting, setSetting, type Account } from "./db";
 import { decryptSecret } from "./crypto";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
+import { lookup } from "node:dns/promises";
 
 // 官方 cloudflare-mesh 包二进制在 /bin（非 /usr/bin），且 debian slim 无 which 命令，
 // 必须用绝对路径探测，禁止用 which 判断（实机误报根因）。
@@ -15,6 +16,7 @@ export interface WarpState {
   connected: boolean;
   exitIp: string;
   warpOn: boolean;
+  warpValue: string; // trace 实测值: on=免费 / plus=Zero Trust或WARP+ / off=未走隧道
   currentAccountId: number | null;
   startedAt: number;
   lastProbeAt: string;
@@ -28,7 +30,7 @@ export interface WarpState {
 }
 
 export const state: WarpState = {
-  available: false, connected: false, exitIp: "", warpOn: false,
+  available: false, connected: false, exitIp: "", warpOn: false, warpValue: "",
   currentAccountId: null, startedAt: Date.now(),
   lastProbeAt: "", lastProbeOk: false, probeHistory: [], failStreak: 0, allFailed: false,
   rssMb: 0, probeMs: 0, pendingAccountId: null,
@@ -109,11 +111,17 @@ export async function warpStatus(): Promise<string> {
   const r = await warpCli(["status"], 15000);
   return r.out;
 }
+// status 输出格式容错：新版 "Status update: Connected"，旧版裸 "Connected"；
+// 排除 Disconnected/Connecting/Not connected 的误匹配
+export function parseConnected(out: string): boolean {
+  if (/disconnected|not connected|connecting|unable|error/i.test(out)) return false;
+  return /status update:\s*connected/i.test(out) || /^connected\b/im.test(out) || /\bconnected\b/i.test(out);
+}
 async function waitConnected(timeoutMs = 45000): Promise<boolean> {
   const t0 = Date.now();
   while (Date.now() - t0 < timeoutMs) {
     const out = await warpStatus();
-    if (/status update:\s*connected/i.test(out) || /^connected$/im.test(out)) return true;
+    if (parseConnected(out)) return true;
     if (/unable|error|failed/i.test(out) && Date.now() - t0 > 10000) log("warn", `warp status: ${out.slice(0,160)}`);
     await Bun.sleep(2000);
   }
@@ -146,7 +154,7 @@ async function applyGlobalModeAndConnect(): Promise<{ ok: boolean; error: string
 
 export async function hasRegistration(): Promise<boolean> {
   const r = await warpCli(["registration", "show"], 15000);
-  return r.code === 0 && !/no registration|not registered/i.test(r.out);
+  return r.code === 0 && !/no registration|not registered|missing registration|registration.*not found/i.test(r.out) && /device|account|registration/i.test(r.out);
 }
 
 // Zero Trust 无头注册：浏览器授权后把 com.cloudflare.warp://...auth?token=... 粘贴回来
@@ -191,7 +199,7 @@ export async function connectWarp(acc?: Account, forceRegister = false): Promise
 export async function disconnectWarp() {
   if (!state.available) return;
   await warpCli(["disconnect"], 15000);
-  state.connected = false; state.warpOn = false;
+  state.connected = false; state.warpOn = false; state.warpValue = "";
   log("info", "warp 已断开");
 }
 
@@ -251,8 +259,8 @@ async function httpsTrace(url: string): Promise<ProbeDetail> {
   try {
     const r = await fetch(url, { signal: AbortSignal.timeout(8000), headers: { "user-agent": "vh-warp-probe" } });
     const text = await r.text();
-    const warp = text.match(/^warp=(.+)$/m)?.[1]?.trim() || "";
-    const ip = text.match(/^ip=(.+)$/m)?.[1]?.trim() || "";
+    const warp = (text.match(/^warp=\s*(\S+)/mi)?.[1] || "").toLowerCase(); // on=免费 plus=ZT/WARP+ off=未走隧道
+    const ip = text.match(/^ip=\s*(\S+)/mi)?.[1] || "";
     log("info", `探活 ${url} -> HTTP ${r.status} warp=${warp || "无"} ip=${ip || "无"}`);
     return { target: url, status: r.status, warp, ip, error: "" };
   } catch (e: any) {
@@ -321,6 +329,33 @@ export function probeViaSocks(proxyPort: number, timeoutMs = 8000, targetHost = 
   });
 }
 
+// 容器 DNS 自检：resolv.conf 若是 Docker 内嵌 DNS 127.0.0.11，查询由宿主机代发绕过隧道
+export function checkResolvConf() {
+  try {
+    const conf = readFileSync("/etc/resolv.conf", "utf8");
+    const servers = [...conf.matchAll(/^nameserver\s+(\S+)/gm)].map(m => m[1]);
+    log("info", `DNS nameserver: ${servers.join(", ") || "无"}`);
+    if (servers.includes("127.0.0.11"))
+      log("warn", "DNS 是 Docker 内嵌 127.0.0.11，查询绕过 WARP 隧道（泄漏/污染），compose 需 dns: [1.1.1.1, 1.0.0.1, 223.5.5.5]");
+    return servers;
+  } catch (e: any) {
+    log("warn", `读取 /etc/resolv.conf 失败: ${e?.message || e}`);
+    return [];
+  }
+}
+
+async function probeDns(hosts: string[]) {
+  for (const h of hosts) {
+    const t0 = Date.now();
+    try {
+      const r = await lookup(h, { all: true });
+      log("info", `探活 DNS ${h} -> ${r.map(x => x.address).join(",")} (${Date.now() - t0}ms)`);
+    } catch (e: any) {
+      log("warn", `探活 DNS ${h} -> 解析失败 ${e?.code || e?.message || e} (${Date.now() - t0}ms)，检查容器 DNS/隧道`);
+    }
+  }
+}
+
 export async function probe(): Promise<boolean> {
   const proxyPort = parseInt(process.env.PROXY_PORT || "61111");
   const t0 = Date.now();
@@ -328,9 +363,10 @@ export async function probe(): Promise<boolean> {
   let tunnelUp = false;
   if (state.available) {
     const out = await warpStatus();
-    tunnelUp = /status update:\s*connected/i.test(out) || /^connected$/im.test(out);
+    tunnelUp = parseConnected(out);
     log("info", `探活 warp-cli status -> ${tunnelUp ? "Connected" : out.slice(0, 120) || "无输出"}`);
   }
+  await probeDns(["one.one.one.one", "www.cloudflare.com", "api.ipify.org"]);
   // HTTPS trace 多目标
   let warpOn = false;
   let exitIp = "";
@@ -356,6 +392,7 @@ export async function probe(): Promise<boolean> {
     : false;
   state.probeMs = Date.now() - t0;
   state.warpOn = warpOn;
+  state.warpValue = warpSeen;
   if (exitIp) state.exitIp = exitIp;
   state.connected = ok;
   state.lastProbeAt = new Date().toISOString();
@@ -389,7 +426,7 @@ export function startScheduler() {
       state.failStreak++;
       log("warn", `探活失败 #${state.failStreak}`);
       const statusOut = await warpStatus();
-      const tunnelUp = /status update:\s*connected/i.test(statusOut);
+      const tunnelUp = parseConnected(statusOut);
       if (tunnelUp && state.failStreak < 3) {
         // 隧道 Connected 但探活偶发失败：不立刻断开，避免 connect/断开循环抖动
         log("warn", "隧道 Connected，探活失败先观察不重连");
@@ -485,7 +522,7 @@ export async function teamCheck(acc: Account): Promise<{ ok: boolean; checkedAt:
     settingsOut = (await warpCli(["settings"], 15000)).out;
   }
   const registered = state.available
-    ? (isCurrent && registeredId === String(acc.id) && !!regOut && !/no registration|not registered/i.test(regOut))
+    ? (isCurrent && registeredId === String(acc.id) && !!regOut && !/no registration|not registered|missing registration/i.test(regOut))
     : null;
   items.push({
     key: "registered", label: "设备注册",
@@ -496,7 +533,7 @@ export async function teamCheck(acc: Account): Promise<{ ok: boolean; checkedAt:
   items.push({
     key: "connected", label: "隧道连通",
     ok: isCurrent ? state.warpOn : null,
-    current: isCurrent ? (state.warpOn ? "已连通 warp=on" : "未连通") : "未启用",
+    current: isCurrent ? (state.warpOn ? `已连通 warp=${state.warpValue || "on"}` : "未连通") : "未启用",
     hint: state.warpOn ? "" : "检查网络后点重新检测，或去 Zero Trust 后台确认设备未被禁用",
   });
   const masque = /masque/i.test(settingsOut);

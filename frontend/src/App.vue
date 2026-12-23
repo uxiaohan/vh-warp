@@ -280,7 +280,7 @@ onUnmounted(() => clearInterval(timer))
                 <div class="rowline"><span class="row-main">Web 端口</span><span class="row-val">{{ status.webPort }}</span></div>
                 <div class="rowline"><span class="row-main">代理端口（SOCKS5 + HTTP）</span><span class="row-val">{{ status.proxyPort }}</span></div>
                 <div class="rowline"><span class="row-main">WARP 客户端</span><span class="row-val">{{ status.available ? '可用' : '不可用' }}</span></div>
-                <div class="rowline"><span class="row-main">隧道</span><span class="row-val">{{ status.warpOn ? '已连接 warp=on' : '未连接' }}</span></div>
+                <div class="rowline"><span class="row-main">隧道</span><span class="row-val">{{ status.warpOn ? '已连接 warp=' + (status.warpValue || 'on') : '未连接' }}</span></div>
                 <div class="rowline"><span class="row-main">最近探活</span><span class="row-val">{{ status.lastProbeAt ? new Date(status.lastProbeAt).toLocaleTimeString() : '—' }} {{ status.lastProbeOk ? '✓' : '✗' }}</span></div>
                 <div class="rowline"><span class="row-main">探活历史</span>
                   <span class="probe"><span v-for="(p, i) in status.probeHistory" :key="i" :class="{ ok: p.ok }" :title="p.at"></span></span>
