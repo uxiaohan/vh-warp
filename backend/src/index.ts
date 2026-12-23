@@ -86,7 +86,7 @@ app.get("/api/status", async (c) => {
   const acc = state.currentAccountId ? getAccount(state.currentAccountId) : null;
   return c.json({
     available: state.available, connected: state.connected, warpOn: state.warpOn, warpValue: state.warpValue,
-    exitIp: state.exitIp, colo: state.colo, loc: state.loc, gateway: state.gateway,
+    exitIp: state.exitIp, exitIpGeo: state.exitIpGeo, colo: state.colo, loc: state.loc, gateway: state.gateway,
     currentAccount: acc ? { id: acc.id, name: acc.name, type: acc.type, team: acc.team } : null,
     // 运行时长 = 隧道建立起；未连接为 0
     connectedSince: state.connectedSince,

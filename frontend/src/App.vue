@@ -200,6 +200,12 @@ const lossPct = computed(() => {
   const h = status.value?.probeHistory || []
   return h.length ? Math.round(h.filter(x => !x.ok).length / h.length * 100) : null
 })
+const geoText = computed(() => {
+  const g = status.value?.exitIpGeo
+  if (!g) return ''
+  return [g.country, g.region, g.city].filter(Boolean).filter((v, i, a) => a.indexOf(v) === i).join(' · ')
+})
+const geoIsp = computed(() => status.value?.exitIpGeo?.isp || '')
 const latencyVal = computed(() => conn.value === 'connected' && status.value?.probeMs ? status.value.probeMs : null)
 const spark = computed(() => {
   const pts0 = latencyHist.value.map(h => h.ms).filter(v => v != null)
@@ -607,7 +613,8 @@ onUnmounted(() => {
                 <span class="pill mono hide-m">colo · {{ status?.colo || '—' }}</span>
               </div>
               <h3>{{ conn === 'connected' ? '已连接' : conn === 'connecting' ? '连接中…' : '已断开' }}</h3>
-              <p class="hero-sub" v-if="conn === 'connected' && (status?.loc || status?.colo)">出口位于 <b>{{ [status?.loc, status?.colo].filter(Boolean).join(' · ') }}</b>，经 Cloudflare 边缘网络转发，真实 IP 已隐藏。</p>
+              <p class="hero-sub" v-if="conn === 'connected' && geoText">出口位于 <b>{{ geoText }}</b>{{ geoIsp ? ' · ' + geoIsp : '' }}，经 Cloudflare 边缘网络转发，真实 IP 已隐藏。</p>
+              <p class="hero-sub" v-else-if="conn === 'connected' && (status?.loc || status?.colo)">出口位于 <b>{{ [status?.loc, status?.colo].filter(Boolean).join(' · ') }}</b>，经 Cloudflare 边缘网络转发，真实 IP 已隐藏。</p>
               <p class="hero-sub" v-else-if="conn === 'connected'">经 Cloudflare 边缘网络转发，真实 IP 已隐藏。</p>
               <p class="hero-sub" v-else-if="conn === 'connecting'">正在与 Cloudflare 边缘节点建立 MASQUE 隧道，请稍候。</p>
               <p class="hero-sub" v-else>隧道已断开，局域网代理当前不可用。点击「重新连接」恢复。</p>
@@ -646,8 +653,8 @@ onUnmounted(() => {
             <span class="s-top"><span class="eyebrow">出口 IP</span>
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></span>
             <span class="s-val mono" style="display:block">{{ status?.exitIp || '—' }}</span>
-            <span class="s-sub" style="display:block">{{ status?.exitIp ? 'Cloudflare, Inc. · 点击复制' : '隧道未连接' }}</span>
-            <span class="more"><span><span class="more-in" style="display:block">warp={{ status?.warpValue || '—' }} · gateway={{ status?.gateway || '—' }} · colo {{ status?.colo || '—' }} · loc {{ status?.loc || '—' }}</span></span></span>
+            <span class="s-sub" style="display:block">{{ status?.exitIp ? (geoText || geoIsp || 'Cloudflare, Inc.') + ' · 点击复制' : '隧道未连接' }}</span>
+            <span class="more"><span><span class="more-in" style="display:block">{{ [geoText, geoIsp].filter(Boolean).join(' · ') || '归属地查询中' }} · warp={{ status?.warpValue || '—' }} · gateway={{ status?.gateway || '—' }} · colo {{ status?.colo || '—' }} · loc {{ status?.loc || '—' }}</span></span></span>
           </button>
           <button type="button" class="card hoverable stat expand">
             <span class="s-top"><span class="eyebrow">平均延迟</span>
