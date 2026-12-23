@@ -1,5 +1,5 @@
 <script setup>
-import { ref, onMounted, onUnmounted, defineComponent, h } from 'vue'
+import { ref, onMounted, onUnmounted, defineComponent, h, Transition } from 'vue'
 
 /* ---------- Toast（唯一提示方式，禁止行内提示） ---------- */
 const toasts = ref([])
@@ -22,17 +22,31 @@ const GSelect = defineComponent({
   emits: ['update:modelValue'],
   setup(props, { emit }) {
     const open = ref(false)
+    const root = ref(null)
     const label = () => props.options.find(o => o.value === props.modelValue)?.label || props.modelValue
-    return () => h('div', { class: 'gsel' }, [
-      h('button', { type: 'button', class: ['gsel-btn', open.value && 'open'], onClick: () => open.value = !open.value }, [
+    const onDocClick = e => { if (open.value && root.value && !root.value.contains(e.target)) open.value = false }
+    const onKey = e => { if (e.key === 'Escape') open.value = false }
+    onMounted(() => { document.addEventListener('click', onDocClick); document.addEventListener('keydown', onKey) })
+    onUnmounted(() => { document.removeEventListener('click', onDocClick); document.removeEventListener('keydown', onKey) })
+    return () => h('div', { class: 'gsel', ref: root }, [
+      h('button', {
+        type: 'button', class: ['gsel-btn', open.value ? 'open' : ''],
+        'aria-haspopup': 'listbox', 'aria-expanded': open.value,
+        onClick: () => { open.value = !open.value },
+      }, [
         h('span', label()),
         h('span', { class: 'gsel-arrow' }, '▾'),
       ]),
-      h('transition', { name: 'pop' }, () => open.value && h('div', { class: 'gsel-menu glass' },
-        props.options.map(o => h('button', {
-          type: 'button', key: o.value, class: ['gsel-item', o.value === props.modelValue && 'on'],
-          onClick: () => { emit('update:modelValue', o.value); open.value = false },
-        }, o.label)))),
+      h(Transition, { name: 'pop' }, {
+        default: () => open.value
+          ? h('div', { class: 'gsel-menu glass', role: 'listbox' },
+              props.options.map(o => h('button', {
+                type: 'button', key: o.value, role: 'option', 'aria-selected': o.value === props.modelValue,
+                class: ['gsel-item', o.value === props.modelValue ? 'on' : ''],
+                onClick: () => { emit('update:modelValue', o.value); open.value = false },
+              }, o.label)))
+          : null,
+      }),
     ])
   },
 })
@@ -41,7 +55,7 @@ const GSwitch = defineComponent({
   emits: ['update:modelValue'],
   setup(props, { emit }) {
     return () => h('button', {
-      type: 'button', class: ['gswitch', props.modelValue && 'on'], role: 'switch',
+      type: 'button', class: ['gswitch', props.modelValue ? 'on' : ''], role: 'switch',
       'aria-checked': props.modelValue,
       onClick: () => emit('update:modelValue', !props.modelValue),
     }, [h('span', { class: 'gswitch-thumb' })])
@@ -248,7 +262,7 @@ onUnmounted(() => clearInterval(timer))
               <h2>添加账号</h2>
               <div class="form-grid">
                 <label class="field"><span>名称</span><input v-model="form.name" placeholder="如 我的免费账号"></label>
-                <label class="field"><span>类型</span><GSelect v-model="form.type" :options="typeOptions" /></label>
+                <div class="field"><span>类型</span><GSelect v-model="form.type" :options="typeOptions" /></div>
                 <label v-if="form.type === 'zero_trust'" class="field"><span>团队名</span><input v-model="form.team" placeholder="如 uxiaohan"></label>
                 <label v-if="form.type === 'zero_trust'" class="field"><span>邮箱（可选）</span><input v-model="form.email" placeholder="you@example.com"></label>
                 <label v-if="form.type === 'warp_plus'" class="field wide"><span>WARP+ 许可证密钥</span><input v-model="form.license_key" placeholder="xxxx-xxxx-xxxx"></label>
@@ -324,7 +338,8 @@ body { margin: 0; min-height: 100vh; font-family: -apple-system, 'SF Pro Display
 .wrap { max-width: 880px; margin: 0 auto; padding: 32px 24px 120px; }
 .stack { display: flex; flex-direction: column; gap: 16px; }
 .glass, .card, .dock { background: rgba(255,255,255,.45); backdrop-filter: blur(24px) saturate(160%); -webkit-backdrop-filter: blur(24px) saturate(160%); border: 1px solid rgba(255,255,255,.65); box-shadow: 0 4px 24px rgba(60,80,120,.08), inset 0 1px 0 rgba(255,255,255,.8); }
-.card { border-radius: 24px; padding: 24px; transition: transform .25s ease, box-shadow .25s ease; animation: rise .35s ease both; }
+.card { position: relative; border-radius: 24px; padding: 24px; transition: transform .25s ease, box-shadow .25s ease; animation: rise .35s ease both; }
+.card:focus-within { z-index: 30; }
 .card:hover { transform: translateY(-2px); box-shadow: 0 10px 32px rgba(60,80,120,.13), inset 0 1px 0 rgba(255,255,255,.8); }
 @keyframes rise { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: translateY(0); } }
 .fade-enter-active, .fade-leave-active { transition: opacity .22s ease, transform .22s ease; }
