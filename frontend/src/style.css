@@ -172,7 +172,7 @@ svg{display:block;flex:none}
 /* toast */
 #toasts{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(var(--dock-h) + 34px + max(env(safe-area-inset-bottom,0px),var(--bottom-padding,0px)));
   z-index:200;display:flex;flex-direction:column;align-items:center;gap:8px;width:min(92vw,420px);pointer-events:none}
-.toast{pointer-events:auto;display:flex;align-items:center;gap:10px;width:100%;padding:12px 16px;border-radius:16px;
+.toast{pointer-events:none;display:flex;align-items:center;gap:10px;width:100%;padding:12px 16px;border-radius:16px;
   background:var(--btn);color:var(--btn-ink);box-shadow:var(--shadow-lg);font-size:14px;font-weight:500;
   opacity:0;transform:translateY(10px) scale(.97);transition:opacity .18s var(--ease),transform .18s var(--ease)}
 .toast.in{opacity:1;transform:none}
