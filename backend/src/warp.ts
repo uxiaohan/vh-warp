@@ -305,8 +305,9 @@ async function httpsExitIp(): Promise<string> {
   }
 }
 
-// SOCKS5 握手走本地代理连目标端口，只验转发通不通
-export function probeViaSocks(proxyPort: number, timeoutMs = 8000, targetHost = "1.1.1.1", targetPort = 443): Promise<{ ok: boolean; error: string }> {
+// SOCKS5 握手走本地代理连目标端口，只验转发通不通。
+// 目标用真实域名 www.cloudflare.com（验 DNS+转发全链路），不用 1.1.1.1 字面量。
+export function probeViaSocks(proxyPort: number, timeoutMs = 8000, targetHost = "www.cloudflare.com", targetPort = 443): Promise<{ ok: boolean; error: string }> {
   return new Promise((resolve) => {
     let done = false;
     const finish = (ok: boolean, error = "") => { if (!done) { done = true; resolve({ ok, error }); } };
@@ -335,13 +336,16 @@ export function probeViaSocks(proxyPort: number, timeoutMs = 8000, targetHost = 
               if (buf.length < 4) return;
               if (buf[1] !== 0) throw new Error(`socks connect rep=${buf[1]}`);
               clearTimeout(timer);
-              try { s.end(); } catch {}
+              // 必须先 finish 再 end：Bun 的 s.end() 会同步触发 close 回调，
+              // 若先 end，close 里的 finish(false,"连接关闭") 会抢先判定，
+              // 导致转发明明通却每轮误报失败（实机每 30 秒一条 warn 的根因）。
               finish(true);
+              try { s.end(); } catch {}
             }
           } catch (e: any) {
             clearTimeout(timer);
-            try { s.end(); } catch {}
             finish(false, String(e?.message || e));
+            try { s.end(); } catch {}
           }
         },
         close() { clearTimeout(timer); finish(false, "连接关闭"); },
@@ -378,6 +382,8 @@ async function probeDns(hosts: string[]) {
   }
 }
 
+let lastSocksOk: boolean | null = null; // 上轮 SOCKS 转发结果，用于 warn 去重
+
 export async function probe(): Promise<boolean> {
   const proxyPort = parseInt(process.env.PROXY_PORT || "61111");
   const t0 = Date.now();
@@ -410,9 +416,17 @@ export async function probe(): Promise<boolean> {
     if (exitIp && tunnelUp) break; // 已有出口IP+Connected，不再逐个等超时
   }
   if (!exitIp) exitIp = await httpsExitIp();
-  // 代理端口转发验证
+  // 代理端口转发验证。warn 只在状态变化时打（首次失败/恢复），
+  // 持续失败降为 info，避免每 30 秒刷一条 warn 误导用户以为隧道出问题。
   const socks = await probeViaSocks(proxyPort);
-  log(socks.ok ? "info" : "warn", `探活 SOCKS5 127.0.0.1:${proxyPort} -> 1.1.1.1:443 ${socks.ok ? "通" : "失败 " + socks.error}`);
+  if (socks.ok) {
+    log("info", `探活 SOCKS5 127.0.0.1:${proxyPort} -> www.cloudflare.com:443 通${lastSocksOk === false ? "（已恢复）" : ""}`);
+  } else if (lastSocksOk === false) {
+    log("info", `探活 SOCKS5 127.0.0.1:${proxyPort} -> www.cloudflare.com:443 持续失败 ${socks.error}`);
+  } else {
+    log("warn", `探活 SOCKS5 127.0.0.1:${proxyPort} -> www.cloudflare.com:443 失败 ${socks.error}（代理转发异常，隧道判定以 Connected+trace 为准）`);
+  }
+  lastSocksOk = socks.ok;
   if (warpSeen && !warpOn) log("warn", `探活 warp 实际值=${warpSeen}（出站可能未走隧道），以 Connected+出口IP 判定`);
   const ok = state.available
     ? tunnelUp && (warpOn || !!exitIp)
