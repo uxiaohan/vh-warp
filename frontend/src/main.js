@@ -61,7 +61,7 @@ function btnLoading(btn,label){
   };
 }
 
-/* ---------- modal：点空白 / Esc 不关闭，只能点 X 或明确按钮 ---------- */
+/* ---------- modal：点空白 / Esc 不关闭，只能点 X 关闭（无取消按钮）或点确认 ---------- */
 var modalCb=null;
 function confirmModal(opts){
   $("#modal-title").textContent=opts.title;
@@ -75,7 +75,6 @@ function confirmModal(opts){
   setTimeout(function(){ok.focus()},120);
 }
 function closeModal(){$("#overlay").classList.remove("open");modalCb=null}
-$("#modal-cancel").addEventListener("click",closeModal);
 $("#modal-close").addEventListener("click",closeModal);
 $("#modal-ok").addEventListener("click",function(){var cb=modalCb;closeModal();if(cb)cb()});
 document.addEventListener("keydown",function(e){if(e.key==="Escape")closeSelect()});
@@ -824,10 +823,6 @@ $("#add-form").addEventListener("submit",async function(e){
   }finally{addState.busy=false;busyAction=false;restore();renderStatus()}
 });
 $("#cb-copy").addEventListener("click",function(){if(pendingAuth)copyText(pendingAuth.authLink,"授权链接")});
-$("#cb-later").addEventListener("click",function(){
-  hideCallbackBox();closeAddModal();
-  toast("账号已保存为「待授权」","随时在列表点「打开授权链接」继续","info");
-});
 $("#cb-submit").addEventListener("click",async function(){
   if(!pendingAuth||addState.busy)return;
   var val=$("#cb-input").value.trim();
