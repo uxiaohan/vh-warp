@@ -1,4 +1,4 @@
-# 阶段1: 编译前端 + 后端单文件二进制
+# 阶段1: Vue3 前端 Vite 编译 + 后端 Bun 编译单文件二进制（最终镜像不带源码/node_modules）
 FROM oven/bun:1 AS builder
 WORKDIR /build
 COPY frontend/package.json frontend/bun.lock ./frontend/

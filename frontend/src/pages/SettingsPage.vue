@@ -1,0 +1,182 @@
+<template>
+<section class="page" id="page-settings" :class="{active:S.page==='settings'}">
+      <div class="page-head">
+        <p class="eyebrow">Settings</p>
+        <h2>设置</h2>
+        <p>填局域网 IP 生成带自动分流规则的客户端配置和终端代理命令，或修改管理员密码。</p>
+      </div>
+
+      <div class="card panel cfg-panel">
+        <div class="panel-head">
+          <div><h4>客户端配置生成</h4><p>填这台机器的局域网 IP，端口自动识别，生成带规则的完整配置，复制或下载后导入客户端即可自动分流</p></div>
+          <span class="pill mono">{{ S.cfg.ip }}:{{ S.proxyPort }}</span>
+        </div>
+        <div class="cfg-controls">
+          <div class="cfg-top">
+            <div class="field">
+              <label for="cfg-ip">局域网 IP</label>
+              <div class="ip-row">
+                <input class="input" id="cfg-ip" :value="ipInput" @input="onIp" placeholder="例如 192.168.1.10" inputmode="decimal" autocomplete="off" spellcheck="false">
+                <span class="port-auto">代理端口 <b>{{ S.proxyPort }}</b><span class="badge free">自动识别</span></span>
+              </div>
+              <span class="hint">只填这台机器的一个局域网 IP；代理端口由程序自动识别，不用填。</span>
+            </div>
+
+            <div class="field">
+              <label>分流模式</label>
+              <Segmented v-model="S.cfg.mode" label="分流模式" :options="[{value:'rule',label:'自动分流'},{value:'global',label:'全局代理'}]" />
+              <span class="hint">{{ S.cfg.mode==='global'?'除局域网外全部走 Vh-Warp，不加载分流规则集。':'国内直连、国外走 Vh-Warp，规则集自动更新。' }}</span>
+            </div>
+          </div>
+
+          <div class="field">
+            <label>客户端类型</label>
+            <div class="client-grid" role="radiogroup" aria-label="客户端类型">
+              <button v-for="c in clients" :key="c.id" type="button" class="client-card"
+                :class="{active:S.cfg.client===c.id}" role="radio" :aria-checked="S.cfg.client===c.id"
+                @click="S.cfg.client=c.id">
+                <span class="cc-check"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg></span>
+                <span class="cc-name">{{ c.name }} <span v-if="c.badge" class="badge free">{{ c.badge }}</span></span>
+                <span class="cc-desc">{{ c.desc }}</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="cfg-switches">
+            <div class="pref-row">
+              <div class="p-main"><div class="p-name">广告拦截</div><div class="p-desc">命中广告 / 追踪域名直接拒绝</div></div>
+              <button type="button" class="switch" role="switch" :aria-checked="S.cfg.ads" aria-label="广告拦截" @click="S.cfg.ads=!S.cfg.ads"><span class="knob"></span></button>
+            </div>
+          </div>
+
+          <div class="cfg-actions">
+            <button type="button" class="btn btn-primary" @click="copyCfg">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="12" height="12" rx="2.5"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+              复制配置
+            </button>
+            <button type="button" class="btn btn-ghost" @click="downloadCfg">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v13M6 11l6 6 6-6M5 21h14"/></svg>
+              下载文件
+            </button>
+          </div>
+
+          <p class="cfg-note">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="12" cy="12" r="9.2"/><path d="M12 11v6M12 7.5V8"/></svg>
+            <span v-html="CFG_META[S.cfg.client].note"></span>
+          </p>
+        </div>
+        <div class="term-cmds">
+          <div class="term-head-row">
+            <h5>终端代理命令</h5>
+            <p>不用装客户端，复制粘贴到终端回车即可走 Vh-Warp；只对当前窗口生效，关掉自动失效。地址按上方填的局域网 IP 和自动识别的代理端口实时拼接。</p>
+          </div>
+
+          <div class="term-controls">
+            <Segmented v-model="termOs" label="操作系统" :options="[{value:'linux',label:'Linux'},{value:'macos',label:'macOS'},{value:'windows',label:'Windows'}]" />
+            <Segmented v-model="termProto" label="代理协议" :options="[{value:'http',label:'HTTP 协议'},{value:'socks5',label:'SOCKS5 协议'}]" />
+          </div>
+          <p class="term-proto-hint">{{ termProto==='socks5'?'SOCKS5 协议：命令里用 socks5h，域名在代理端解析，避免本地 DNS 污染 / 泄漏。':'HTTP 协议：兼容性最好，curl / git / npm / pip 等大多数工具直接可用。' }}</p>
+          <div class="term-blocks" :class="{two:termCommands.length>1}">
+            <div v-for="(c,i) in termCommands" :key="c.shell" class="term-block">
+              <div class="tb-head">
+                <span class="tb-name">{{ c.shell }}</span>
+                <span class="badge">{{ c.badge }}</span>
+                <span class="badge" :class="termProto==='socks5'?'free':'zero'">{{ termProto==='socks5'?'SOCKS5':'HTTP' }}</span>
+                <button type="button" class="copy-btn" :class="{copied:copiedIdx===i}"
+                  :aria-label="'复制 '+c.shell+' 代理命令'" @click="copyCmd(c,i)">
+                  <span v-html="copiedIdx===i?IC.check:IC.copy"></span>{{ copiedIdx===i?'已复制':'复制' }}
+                </button>
+              </div>
+              <pre class="tb-code" v-html="hlCode(c.code)"></pre>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="card panel pw-panel">
+        <div class="panel-head"><div><h4>管理员密码</h4><p>登录管理台使用的密码</p></div></div>
+        <form class="pw-form" novalidate @submit.prevent="changePw">
+          <div class="field">
+            <label for="pw-old">当前密码</label>
+            <div class="input-wrap"><input class="input has-eye" id="pw-old" v-model="pwOld" :type="showOld?'text':'password'" placeholder="输入当前密码" autocomplete="current-password">
+            <button type="button" class="eye" aria-label="显示或隐藏密码" @click="showOld=!showOld" v-html="showOld?IC.eyeOff:IC.eye"></button></div>
+          </div>
+          <div class="field">
+            <label for="pw-new">新密码</label>
+            <div class="input-wrap"><input class="input has-eye" id="pw-new" v-model="pwNew" :type="showNew?'text':'password'" placeholder="至少 8 位" autocomplete="new-password">
+            <button type="button" class="eye" aria-label="显示或隐藏密码" @click="showNew=!showNew" v-html="showNew?IC.eyeOff:IC.eye"></button></div>
+          </div>
+          <button type="submit" class="btn btn-primary">修改密码</button>
+        </form>
+      </div>
+    </section>
+</template>
+<script setup>
+import { ref, computed, watch } from 'vue'
+import Segmented from '../components/Segmented.vue'
+import { S, IC, CFG_META, cfgText, validIPv4, setCfgIp, copyRaw, toast, api, btnLoading } from '../store.js'
+
+const clients=[
+  {id:'clash',name:'Clash Meta',badge:'推荐',desc:'MetaCubeX meta-rules-dat 规则集（.mrs）：国内直连、国外代理、广告拦截，YAML 完整配置。'},
+  {id:'singbox',name:'sing-box',desc:'SagerNet sing-geosite / sing-geoip 规则集（.srs）：国内直连、国外代理，JSON 完整配置。'},
+  {id:'shadowrocket',name:'Shadowrocket',desc:'Loyalsoldier surge-rules 远程规则集：国内直连、国外代理、广告拦截，.conf 配置。'},
+  {id:'surge',name:'Surge',desc:'Loyalsoldier surge-rules 远程规则集：RULE-SET 自动分流，.conf 配置。'},
+]
+const ipInput=ref(S.cfg.ip)
+watch(()=>S.cfg.ip,v=>{ if(document.activeElement?.id!=='cfg-ip')ipInput.value=v })
+function onIp(e){ ipInput.value=e.target.value; setCfgIp(e.target.value.trim()) }
+function cfgGuard(){
+  if(validIPv4(ipInput.value.trim())){ setCfgIp(ipInput.value.trim()); return true }
+  toast('先填对局域网 IP','例如 192.168.1.10，再复制或下载','error')
+  document.querySelector('#cfg-ip')?.focus(); return false
+}
+function copyCfg(){
+  if(!cfgGuard())return
+  const meta=CFG_META[S.cfg.client]
+  copyRaw(cfgText(),()=>toast('配置已复制',meta.file+' · 粘贴到 '+meta.name+' 即可'))
+}
+function downloadCfg(){
+  if(!cfgGuard())return
+  const meta=CFG_META[S.cfg.client]
+  const blob=new Blob([cfgText()],{type:'text/plain;charset=utf-8'})
+  const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=meta.file;a.click()
+  setTimeout(()=>URL.revokeObjectURL(a.href),2000)
+  toast('配置已下载',meta.file)
+}
+/* terminal proxy commands */
+const termOs=ref(/Win/i.test(navigator.userAgent)?'windows':(/Mac/i.test(navigator.userAgent)?'macos':'linux'))
+const termProto=ref('http'), copiedIdx=ref(-1)
+const TERM_OS_NAME={linux:'Linux',macos:'macOS',windows:'Windows'}
+const termCommands=computed(()=>{
+  const url=(termProto.value==='socks5'?'socks5h://':'http://')+S.cfg.ip+':'+S.proxyPort
+  const vars=['http_proxy','https_proxy','all_proxy']
+  if(termOs.value==='windows')return [
+    {shell:'PowerShell',badge:'Windows',code:vars.map(v=>'$env:'+v+'="'+url+'"').join('\n')},
+    {shell:'CMD',badge:'Windows',code:vars.map(v=>'set '+v+'='+url).join('\n')},
+  ]
+  return [{shell:termOs.value==='macos'?'Zsh / Bash':'Bash / Zsh',badge:TERM_OS_NAME[termOs.value],
+    code:vars.map(v=>'export '+v+'="'+url+'"').join('\n')}]
+})
+function esc(s){return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
+function hlCode(code){ return esc(code).split(esc(S.cfg.ip)).join('<span class="hl">'+esc(S.cfg.ip)+'</span>') }
+function copyCmd(c,i){
+  if(!cfgGuard())return
+  copyRaw(c.code,()=>{
+    copiedIdx.value=i; setTimeout(()=>{if(copiedIdx.value===i)copiedIdx.value=-1},1600)
+    toast('命令已复制',TERM_OS_NAME[termOs.value]+' · '+c.shell+' · '+(termProto.value==='socks5'?'SOCKS5':'HTTP')+' 协议，粘贴到终端回车即可')
+  })
+}
+/* change password */
+const pwOld=ref(''),pwNew=ref(''),showOld=ref(false),showNew=ref(false)
+async function changePw(e){
+  if(!pwOld.value){toast('请输入当前密码','','error');return}
+  if(pwNew.value.length<8){toast('新密码至少 8 位','','error');return}
+  const btn=e.target.querySelector('button[type=submit]'),restore=btnLoading(btn,'修改中…')
+  try{
+    await api('/api/auth/change-password',{method:'POST',body:{oldPassword:pwOld.value,newPassword:pwNew.value}})
+    pwOld.value='';pwNew.value=''
+    toast('管理员密码已修改','下次登录请使用新密码')
+  }catch(err){toast('修改密码失败',err.message,'error')}
+  finally{restore()}
+}
+</script>

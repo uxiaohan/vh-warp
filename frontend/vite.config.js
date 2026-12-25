@@ -1,2 +1,4 @@
 import { defineConfig } from 'vite'
-export default defineConfig({})
+import vue from '@vitejs/plugin-vue'
+
+export default defineConfig({ plugins: [vue()] })

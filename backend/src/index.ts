@@ -221,6 +221,19 @@ app.post("/api/warp/registration-token", async (c) => {
   return c.json({ ok: await submitRegistrationToken(String(tokenUrl).trim()) });
 });
 
+// ---------- 设置：局域网 IP（配置生成用，落库保存） ----------
+function validIPv4(s: string) {
+  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(String(s).trim());
+  return !!m && m.slice(1).every((n) => +n <= 255);
+}
+app.get("/api/settings/lan-ip", (c) => c.json({ ip: getSetting("lan_ip", "127.0.0.1") || "127.0.0.1", proxyPort: PROXY_PORT }));
+app.post("/api/settings/lan-ip", async (c) => {
+  const { ip } = await c.req.json().catch(() => ({}));
+  if (!ip || !validIPv4(String(ip))) return c.json({ error: "IP 格式不正确" }, 400);
+  setSetting("lan_ip", String(ip).trim());
+  return c.json({ ok: true, ip: String(ip).trim(), proxyPort: PROXY_PORT });
+});
+
 // ---------- 日志 ----------
 app.get("/api/logs", (c) => {
   const limit = Math.min(parseInt(c.req.query("limit") || "200"), 1000);

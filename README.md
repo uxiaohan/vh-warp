@@ -19,6 +19,8 @@ GitHub：[uxiaohan/vh-warp](https://github.com/uxiaohan/vh-warp) · Docker Hub�
 - ⏳ 按钮 loading — 探活 / 重启 / 切换等操作按钮内转圈禁用，状态一目了然
 - 🔑 密钥加密 — WARP+ 密钥 AES-GCM 加密存储，页面不回显
 - 💾 注册持久化 — 数据卷保存注册状态，容器重建不用重新授权
+- 🧾 配置生成 — 设置页填局域网 IP（默认 127.0.0.1，落库保存），端口自动识别，一键复制 / 下载 Clash Meta / sing-box / Shadowrocket / Surge 带自动分流规则的完整配置（规则集走 jsDelivr CDN，国内可达；局域网直连默认开启）
+- ⌨️ 终端命令 — Linux / macOS / Windows × HTTP / SOCKS5 终端代理命令一键复制
 - 🧩 多架构 — amd64 / arm64，服务器、软路由、树莓派均可
 
 ![vh-warp 管理台：状态页与多账号页](docs/screenshot.png)
@@ -79,7 +81,7 @@ docker compose up -d
 2. 👤 「账号」页点「添加账号」弹窗添加，添加成功默认自动切换；列表顺序即容灾顺序，用顺位胶囊上下移调整。
 3. 🏢 Zero Trust 只填团队名，点添加直接跳转 Cloudflare 授权页；授权后复制浏览器跳转的 `com.cloudflare.warp://` 整条链接，粘贴回页面提交（容器无桌面，回调无法自动唤起）。授权只需一次。
 4. 📱 设备代理填 `<局域网IP>:61111`，SOCKS5 / HTTP 均可。
-5. 📊 状态页看连接状态、出口 IP 与出口国家、24 小时探活点阵、自动重连 / 连续失败、近 24 小时流量总量；连接 / 断开为单按钮双状态。日志页默认自动滚动到最新，可暂停。设置页只改管理员密码。
+5. 📊 状态页看连接状态、出口 IP 与出口国家、24 小时探活点阵、自动重连 / 连续失败、近 24 小时流量总量；连接 / 断开为单按钮双状态。日志页固定高度、增量追加无感刷新，默认自动滚动到最新，可暂停。设置页生成客户端配置 / 终端代理命令、修改管理员密码。
 
 > Zero Trust 建议为本节点建专用 Device profile，不要改团队默认 profile，以免影响其他设备。
 
@@ -119,7 +121,7 @@ warp-svc 崩溃指数退避拉起；全部账号失败持续重试并在状态�
 - 🚫 代理 / Web 端口**不可映射到公网**；代理无密码，仅限局域网信任环境。
 - 🌐 出口是 Cloudflare 机房 IP，不是住宅 IP。
 - 🔌 代理仅 TCP，不支持 SOCKS5 UDP ASSOCIATE。
-- 🛠️ 技术栈：Bun + Hono + SQLite · Vite · Cloudflare 官方无头客户端 `cloudflare-mesh`。
+- 🛠️ 技术栈：前端 Vue 3（SFC 组件化）+ Vite 编译，后端 Bun + Hono + SQLite 托管构建产物，Docker 多阶段构建、最终镜像只带 dist 与 Bun 编译的单二进制（不带源码与 node_modules）· Cloudflare 官方无头客户端 `cloudflare-mesh`。预览单文件由 `scripts/inline-preview.mjs` 把 dist 内联成单个 HTML，与项目同一份编译产物。
 
 ## 📄 License
 
