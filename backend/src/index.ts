@@ -131,7 +131,7 @@ app.get("/api/accounts", async (c) => {
   const out = [];
   for (const a of list) {
     out.push({ ...maskAccount(a), current: state.currentAccountId === a.id,
-      pending: state.pendingAccountId === a.id,
+      pending: state.pendingAccountId === a.id && state.currentAccountId !== a.id,
       teamCheck: a.type === "zero_trust" ? await teamCheck(a) : null });
   }
   return c.json(out);
@@ -255,7 +255,9 @@ await ensureSvc();
 const savedId = parseInt(getSetting("current_account_id", "0"));
 if (savedId) state.currentAccountId = savedId;
 const pendingId = parseInt(getSetting("pending_account_id", "0"));
-if (pendingId) state.pendingAccountId = pendingId;
+// 待授权账号同时是当前账号 = 授权早已完成、标记残留（旧版授权成功未清库），启动即自愈
+if (pendingId && pendingId !== savedId) state.pendingAccountId = pendingId;
+else if (pendingId) setSetting("pending_account_id", "");
 const first = (savedId && getAccount(savedId)) || listAccounts().find(a => a.enabled);
 if (state.available && first && !state.manualDisconnected) connectWarp(first).catch(() => {});
 startScheduler();

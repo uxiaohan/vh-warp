@@ -179,6 +179,7 @@ export async function submitRegistrationToken(tokenUrl: string): Promise<boolean
     setSetting("current_account_id", String(state.pendingAccountId));
     setSetting("registered_account_id", String(state.pendingAccountId));
     state.pendingAccountId = null;
+    setSetting("pending_account_id", "");
   }
   return ok;
 }
@@ -199,6 +200,8 @@ export async function connectWarp(acc?: Account, forceRegister = false): Promise
     if (connected) {
       state.currentAccountId = acc.id;
       setSetting("current_account_id", String(acc.id));
+      setSetting("registered_account_id", String(acc.id));
+      if (state.pendingAccountId === acc.id) { state.pendingAccountId = null; setSetting("pending_account_id", ""); }
     }
     return connected;
   }
@@ -534,6 +537,7 @@ export async function activateAccount(id: number): Promise<{ ok: boolean; needsA
       state.currentAccountId = id;
       state.pendingAccountId = null;
       setSetting("pending_account_id", "");
+      setSetting("registered_account_id", String(id));
       setSetting("current_account_id", String(id));
       return { ok: true, needsAuth: false, authUrl: "", error: "" };
     }
@@ -561,8 +565,15 @@ export async function teamCheck(acc: Account): Promise<{ ok: boolean; checkedAt:
     settingsOut = (await warpCli(["settings"], 15000)).out;
   }
   const registered = state.available
-    ? (isCurrent && registeredId === String(acc.id) && !!regOut && !/no registration|not registered|missing registration/i.test(regOut))
+    ? (isCurrent && !!regOut && !/no registration|not registered|missing registration/i.test(regOut)
+        && /device|account|registration|organization|team/i.test(regOut))
     : null;
+  // 自愈：实际已注册（尤其已连通）却残留待授权标记时清掉，避免使用中+待授权并存
+  if (registered && state.pendingAccountId === acc.id) {
+    state.pendingAccountId = null; setSetting("pending_account_id", "");
+    log("info", `账号 ${acc.name} 已注册，清除残留待授权标记`);
+  }
+  if (registered && registeredId !== String(acc.id)) setSetting("registered_account_id", String(acc.id));
   items.push({
     key: "registered", label: "设备注册",
     ok: !state.available ? null : registered,
