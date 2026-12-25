@@ -122,8 +122,11 @@ app.post("/api/auth/change-password", async (c) => {
   if (!oldPassword || !(await Bun.password.verify(oldPassword, getSetting("admin_password_hash"))))
     return c.json({ error: "旧密码错误" }, 401);
   setSetting("admin_password_hash", await Bun.password.hash(newPassword));
-  log("info", "管理员密码已修改");
-  return c.json({ ok: true });
+  // 改密成功强制退出：吊销全部 session（含当前），前端跳回登录页用新密码重登
+  sessions.clear();
+  deleteCookie(c, "session", { path: "/" });
+  log("info", "管理员密码已修改，全部 session 已吊销，强制重新登录");
+  return c.json({ ok: true, forceLogout: true });
 });
 
 // ---------- 状态 ----------

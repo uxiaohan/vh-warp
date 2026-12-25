@@ -100,27 +100,59 @@
       </div>
 
       <div class="card panel pw-panel">
-        <div class="panel-head"><div><h4>管理员密码</h4><p>登录管理台使用的密码</p></div></div>
-        <form class="pw-form" novalidate @submit.prevent="changePw">
-          <div class="field">
-            <label for="pw-old">当前密码</label>
-            <div class="input-wrap"><input class="input has-eye" id="pw-old" v-model="pwOld" :type="showOld?'text':'password'" placeholder="输入当前密码" autocomplete="current-password">
-            <button type="button" class="eye" aria-label="显示或隐藏密码" @click="showOld=!showOld" v-html="showOld?IC.eyeOff:IC.eye"></button></div>
-          </div>
-          <div class="field">
-            <label for="pw-new">新密码</label>
-            <div class="input-wrap"><input class="input has-eye" id="pw-new" v-model="pwNew" :type="showNew?'text':'password'" placeholder="至少 8 位" autocomplete="new-password">
-            <button type="button" class="eye" aria-label="显示或隐藏密码" @click="showNew=!showNew" v-html="showNew?IC.eyeOff:IC.eye"></button></div>
-          </div>
-          <button type="submit" class="btn btn-primary">修改密码</button>
-        </form>
+        <div class="pw-layout">
+          <aside class="pw-aside">
+            <span class="pw-key-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="7.5" cy="15.5" r="4.5"/><path d="m11 12 9.5-9.5M17 6l3 3M14.5 8.5l2.5 2.5"/></svg></span>
+            <h4>管理员密码</h4>
+            <p>登录管理台使用的密码。建议使用至少 12 位、字母与数字混合的口令，不要与其他服务共用。</p>
+            <p class="pw-force-note">修改成功后将强制退出，需用新密码重新登录。</p>
+          </aside>
+          <form class="pw-steps" novalidate @submit.prevent="changePw">
+            <div class="pw-step">
+              <span class="pw-num">01</span>
+              <div class="field">
+                <label for="pw-old">当前密码</label>
+                <div class="input-wrap"><input class="input has-eye" id="pw-old" v-model="pwOld" :type="showOld?'text':'password'" placeholder="输入当前密码" autocomplete="current-password">
+                <button type="button" class="eye" aria-label="显示或隐藏密码" @click="showOld=!showOld" v-html="showOld?IC.eyeOff:IC.eye"></button></div>
+              </div>
+            </div>
+            <div class="pw-step">
+              <span class="pw-num">02</span>
+              <div class="field">
+                <label for="pw-new">新密码 <span class="pw-count">{{ pwNew.length }} 位</span></label>
+                <div class="input-wrap"><input class="input has-eye" id="pw-new" v-model="pwNew" :type="showNew?'text':'password'" placeholder="至少 8 位" autocomplete="new-password">
+                <button type="button" class="eye" aria-label="显示或隐藏密码" @click="showNew=!showNew" v-html="showNew?IC.eyeOff:IC.eye"></button></div>
+                <div class="pw-strength" :data-level="strength.level">
+                  <span v-for="i in 4" :key="i" :class="{on:i<=strength.level}"></span>
+                  <em>{{ pwNew?strength.label:'强度' }}</em>
+                </div>
+                <ul class="pw-rules">
+                  <li :class="{ok:rules.len}">{{ rules.len?'✓':'○' }} 至少 8 位{{ pwNew&&!rules.len?'（还差 '+(8-pwNew.length)+' 位）':'' }}</li>
+                  <li :class="{ok:rules.mix}">{{ rules.mix?'✓':'○' }} 含字母与数字</li>
+                  <li :class="{ok:rules.diff}">{{ rules.diff?'✓':'○' }} 与当前密码不同</li>
+                </ul>
+              </div>
+            </div>
+            <div class="pw-step">
+              <span class="pw-num">03</span>
+              <div class="field">
+                <label for="pw-confirm">确认新密码</label>
+                <div class="input-wrap"><input class="input has-eye" id="pw-confirm" v-model="pwConfirm" :type="showConfirm?'text':'password'" placeholder="再输入一次新密码" autocomplete="new-password">
+                <button type="button" class="eye" aria-label="显示或隐藏密码" @click="showConfirm=!showConfirm" v-html="showConfirm?IC.eyeOff:IC.eye"></button></div>
+                <span v-if="pwConfirm&&pwConfirm!==pwNew" class="pw-inline-err">两次输入不一致</span>
+                <span v-else-if="ready" class="pw-inline-ok">可以修改了，修改后将强制退出</span>
+              </div>
+            </div>
+            <button type="submit" class="btn btn-primary pw-submit" :class="{ready}">修改密码并强制退出 <span aria-hidden="true">→</span></button>
+          </form>
+        </div>
       </div>
     </section>
 </template>
 <script setup>
 import { ref, computed, watch } from 'vue'
 import Segmented from '../components/Segmented.vue'
-import { S, IC, CFG_META, subUrl, resetSubKey, validIPv4, setCfgIp, copyRaw, toast, api, btnLoading, confirmModal } from '../store.js'
+import { S, IC, CFG_META, subUrl, resetSubKey, validIPv4, setCfgIp, copyRaw, toast, api, btnLoading, confirmModal, showAuth } from '../store.js'
 
 const clients=[
   {id:'clash',name:'Clash Meta',badge:'推荐',desc:'MetaCubeX meta-rules-dat 规则集（.mrs）：国内直连、国外代理、广告拦截，YAML 订阅。'},
@@ -169,16 +201,35 @@ function copyCmd(c,i){
     toast('命令已复制',TERM_OS_NAME[termOs.value]+' · '+c.shell+' · '+(termProto.value==='socks5'?'SOCKS5':'HTTP')+' 协议，粘贴到终端回车即可')
   })
 }
-/* change password */
-const pwOld=ref(''),pwNew=ref(''),showOld=ref(false),showNew=ref(false)
+/* change password：成功后后端吊销全部 session，前端强制回登录页 */
+const pwOld=ref(''),pwNew=ref(''),pwConfirm=ref('')
+const showOld=ref(false),showNew=ref(false),showConfirm=ref(false)
+const rules=computed(()=>({
+  len:pwNew.value.length>=8,
+  mix:/[A-Za-z]/.test(pwNew.value)&&/\d/.test(pwNew.value),
+  diff:!!pwNew.value&&pwNew.value!==pwOld.value,
+}))
+const strength=computed(()=>{
+  const v=pwNew.value; if(!v)return{level:0,label:'强度'}
+  let score=0
+  if(v.length>=8)score++; if(v.length>=12)score++
+  if(/[A-Za-z]/.test(v)&&/\d/.test(v))score++
+  if(/[^A-Za-z0-9]/.test(v)||(/[a-z]/.test(v)&&/[A-Z]/.test(v)))score++
+  const level=Math.max(1,Math.min(4,score))
+  return{level,label:['','弱','一般','强','极强'][level]}
+})
+const ready=computed(()=>!!pwOld.value&&rules.value.len&&rules.value.diff&&pwConfirm.value===pwNew.value)
 async function changePw(e){
   if(!pwOld.value){toast('请输入当前密码','','error');return}
-  if(pwNew.value.length<8){toast('新密码至少 8 位','','error');return}
+  if(!rules.value.len){toast('新密码至少 8 位','','error');return}
+  if(!rules.value.diff){toast('新密码不能与当前密码相同','','error');return}
+  if(pwConfirm.value!==pwNew.value){toast('两次输入的新密码不一致','','error');return}
   const btn=e.target.querySelector('button[type=submit]'),restore=btnLoading(btn,'修改中…')
   try{
     await api('/api/auth/change-password',{method:'POST',body:{oldPassword:pwOld.value,newPassword:pwNew.value}})
-    pwOld.value='';pwNew.value=''
-    toast('管理员密码已修改','下次登录请使用新密码')
+    pwOld.value='';pwNew.value='';pwConfirm.value=''
+    S.authMode='login'; showAuth()
+    toast('密码已修改，已强制退出','请用新密码重新登录')
   }catch(err){toast('修改密码失败',err.message,'error')}
   finally{restore()}
 }
