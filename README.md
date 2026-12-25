@@ -21,6 +21,10 @@ GitHub：[uxiaohan/vh-warp](https://github.com/uxiaohan/vh-warp) · Docker Hub�
 - 💾 注册持久化 — 数据卷保存注册状态，容器重建不用重新授权
 - 🧩 多架构 — amd64 / arm64，服务器、软路由、树莓派均可
 
+![vh-warp 管理台：状态页与多账号页](docs/screenshot.png)
+
+<p align="center">左：状态页（探活点阵 / 自动重连） · 右：多账号页（容灾顺序可调）</p>
+
 ## 🚀 快速开始
 
 镜像发布在 Docker Hub 与 GHCR，标签 `latest` 与每次构建的随机 6 位 hash，任选其一。新建目录写入 `docker-compose.yml`：
