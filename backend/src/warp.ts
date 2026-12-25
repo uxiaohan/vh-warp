@@ -416,13 +416,12 @@ export async function probe(): Promise<boolean> {
     if (exitIp && tunnelUp) break; // 已有出口IP+Connected，不再逐个等超时
   }
   if (!exitIp) exitIp = await httpsExitIp();
-  // 代理端口转发验证。warn 只在状态变化时打（首次失败/恢复），
-  // 持续失败降为 info，避免每 30 秒刷一条 warn 误导用户以为隧道出问题。
+  // 代理端口转发验证。每次失败都 warn，用户要看得见，不做去重降级。
   const socks = await probeViaSocks(proxyPort);
   if (socks.ok) {
     log("info", `探活 SOCKS5 127.0.0.1:${proxyPort} -> www.cloudflare.com:443 通${lastSocksOk === false ? "（已恢复）" : ""}`);
   } else if (lastSocksOk === false) {
-    log("info", `探活 SOCKS5 127.0.0.1:${proxyPort} -> www.cloudflare.com:443 持续失败 ${socks.error}`);
+    log("warn", `探活 SOCKS5 127.0.0.1:${proxyPort} -> www.cloudflare.com:443 持续失败 ${socks.error}`);
   } else {
     log("warn", `探活 SOCKS5 127.0.0.1:${proxyPort} -> www.cloudflare.com:443 失败 ${socks.error}（代理转发异常，隧道判定以 Connected+trace 为准）`);
   }

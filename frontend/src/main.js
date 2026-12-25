@@ -854,7 +854,7 @@ renderAddForm();
 
 /* ---------- 日志 ---------- */
 var logs=[],logFilter="all",logQuery="",logLive=true;
-var logAutoScroll=true,unseenLogs=0,logScrollGuardUntil=0,lastLogId=0;
+var logAutoScroll=true,unseenLogs=0,logScrollGuardUntil=0,lastLogId=0,logsRendered=false;
 function scrollLogToBottom(smooth){
   var body=$("#log-body");
   logScrollGuardUntil=Date.now()+(smooth?650:120);
@@ -881,18 +881,26 @@ function setLogAutoScroll(on,announce){
   if(announce)toast(on?"自动滚动已开启":"自动滚动已暂停",
     on?"新日志会自动滚动到最新":"新日志不会打扰你看当前内容","info");
 }
+function logMatches(l){
+  return (logFilter==="all"||l[1]===logFilter)&&(!logQuery||l[2].toLowerCase().indexOf(logQuery)>=0);
+}
+function logLineHtml(l){
+  var msg=esc(l[2]).replace(/(https?:\/\/[^\s<]+)/g,
+    '<a class="log-link" href="$1" target="_blank" rel="noopener noreferrer">$1</a>');
+  return '<div class="log-line" data-id="'+l[3]+'"><span class="log-time">'+l[0]+'</span><span class="log-lv '+l[1]+'">['+l[1]+']</span><span class="log-msg">'+msg+'</span></div>';
+}
+function updateLogCount(){
+  var n=0;for(var i=0;i<logs.length;i++)if(logMatches(logs[i]))n++;
+  $("#log-count").textContent=n+" / "+logs.length+" 行";
+}
+/* 全量渲染：仅首次加载、筛选/搜索变化、清空、序号回退或断档时用 */
 function renderLogs(){
+  logsRendered=true;
   var body=$("#log-body");
   var prevTop=body.scrollTop;
-  var rows=logs.filter(function(l){
-    return (logFilter==="all"||l[1]===logFilter)&&(!logQuery||l[2].toLowerCase().indexOf(logQuery)>=0);
-  });
-  body.innerHTML=rows.length?rows.map(function(l){
-    var msg=esc(l[2]).replace(/(https?:\/\/[^\s<]+)/g,
-      '<a class="log-link" href="$1" target="_blank" rel="noopener noreferrer">$1</a>');
-    return '<div class="log-line"><span class="log-time">'+l[0]+'</span><span class="log-lv '+l[1]+'">['+l[1]+']</span><span class="log-msg">'+msg+'</span></div>';
-  }).join(""):'<div class="log-empty">没有匹配的日志</div>';
-  $("#log-count").textContent=rows.length+" / "+logs.length+" 行";
+  var rows=logs.filter(logMatches);
+  body.innerHTML=rows.length?rows.map(logLineHtml).join(""):'<div class="log-empty">没有匹配的日志</div>';
+  updateLogCount();
   if(logAutoScroll)scrollLogToBottom(false);
   else{
     logScrollGuardUntil=Date.now()+120;
@@ -900,17 +908,47 @@ function renderLogs(){
     renderLogScrollUI();
   }
 }
+/* 增量追加：只把新日志 append 进列表，已有节点不动，无新日志不触碰 DOM，避免整表闪动 */
+function appendLogs(newEntries,minId){
+  var body=$("#log-body");
+  var empty=body.querySelector(".log-empty");
+  var matching=newEntries.filter(logMatches);
+  if(matching.length){
+    if(empty)empty.remove();
+    body.insertAdjacentHTML("beforeend",matching.map(logLineHtml).join(""));
+  }
+  /* 上限裁剪：移除已被服务端环形缓冲淘汰的旧节点，暂停时补偿 scrollTop 防跳动 */
+  var removedH=0;
+  while(body.firstElementChild&&body.firstElementChild.dataset.id&&+body.firstElementChild.dataset.id<minId){
+    removedH+=body.firstElementChild.offsetHeight;
+    body.firstElementChild.remove();
+  }
+  if(!body.firstElementChild)
+    body.innerHTML='<div class="log-empty">没有匹配的日志</div>';
+  updateLogCount();
+  if(logAutoScroll)scrollLogToBottom(false);
+  else{
+    if(removedH){logScrollGuardUntil=Date.now()+120;body.scrollTop=Math.max(0,body.scrollTop-removedH)}
+    renderLogScrollUI();
+  }
+}
 async function refreshLogs(){
   var rows=await api("/api/logs?limit=1000");
-  var maxId=rows.length?Math.max.apply(null,rows.map(function(r){return r.id})):0;
-  if(lastLogId&&maxId>lastLogId&&!logAutoScroll)
-    unseenLogs+=rows.filter(function(r){return r.id>lastLogId}).length;
-  lastLogId=Math.max(lastLogId,maxId);
-  logs=rows.map(function(r){
+  var maxId=rows.length?rows[rows.length-1].id:0;
+  var entries=rows.map(function(r){
     var d=new Date(r.created_at);
-    return [isNaN(d)?"--:--:--":fmtHMS(d),r.level,r.message];
+    return [isNaN(d)?"--:--:--":fmtHMS(d),r.level,r.message,r.id];
   });
-  renderLogs();
+  /* 首次加载 / 清空后 / 服务端重启序号回退 / 断档漏日志：全量渲染 */
+  if(!logsRendered||maxId<lastLogId||(rows.length&&rows[0].id>lastLogId+1)){
+    logs=entries;lastLogId=maxId;renderLogs();return;
+  }
+  var fresh=entries.filter(function(l){return l[3]>lastLogId});
+  if(!fresh.length)return; /* 无新日志：不触碰 DOM */
+  if(!logAutoScroll)unseenLogs+=fresh.length;
+  lastLogId=maxId;
+  logs=entries;
+  appendLogs(fresh,rows.length?rows[0].id:0);
 }
 renderLogScrollUI();
 $("#log-autoscroll").addEventListener("click",function(){setLogAutoScroll(!logAutoScroll,true)});
@@ -939,7 +977,7 @@ $("#log-clear").addEventListener("click",function(){
       var restore=btnLoading(btn,"清空中…");
       try{
         await api("/api/logs/clear",{method:"POST",body:{}});
-        lastLogId=0;unseenLogs=0;await refreshLogs();
+        lastLogId=0;unseenLogs=0;logsRendered=false;await refreshLogs();
         toast("日志已清空","","info");
       }catch(e){toast("清空失败",e.message,"error")}
       finally{restore()}
