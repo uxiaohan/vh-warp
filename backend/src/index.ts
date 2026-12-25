@@ -5,6 +5,7 @@ import { db, getSetting, setSetting, log, getLogs, clearLogs, listAccounts, getA
 import { encryptSecret } from "./crypto";
 import { startProxy } from "./proxy";
 import { buildExitLocation } from "./exit-location";
+import { buildSubscription, SUB_CLIENTS, SUB_CONTENT_TYPE, SUB_FILENAME, type SubClient } from "./subscription";
 import { state, ensureSvc, checkResolvConf, connectWarp, disconnectWarp, restartWarp, switchAccount, startScheduler, probe, submitRegistrationToken, activateAccount, teamCheck, startTrafficSampler, warpSvcPid, probeStats, probeDots, reconnectStats } from "./warp";
 
 function parsePort(name: string, fallback: number): number {
@@ -72,6 +73,41 @@ app.post("/api/auth/logout", (c) => {
   if (t) sessions.delete(t);
   deleteCookie(c, "session", { path: "/" });
   return c.json({ ok: true });
+});
+
+// ---------- 客户端订阅（免登录，随机 key 即凭证） ----------
+// 订阅地址只在局域网内可达：订阅通 = 局域网通，节点名随出口动态更新
+function subKey(): string {
+  let k = getSetting("sub_key", "");
+  if (!k) {
+    k = [...crypto.getRandomValues(new Uint8Array(16))].map(b => b.toString(16).padStart(2, "0")).join("");
+    setSetting("sub_key", k);
+  }
+  return k;
+}
+function keyEq(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+  let d = 0;
+  for (let i = 0; i < a.length; i++) d |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return d === 0;
+}
+app.get("/sub/:key/:client", (c) => {
+  const client = c.req.param("client") as SubClient;
+  if (!SUB_CLIENTS.includes(client) || !keyEq(c.req.param("key"), subKey()))
+    return c.text("Not Found", 404);
+  const body = buildSubscription(client, {
+    ip: getSetting("lan_ip", "127.0.0.1") || "127.0.0.1",
+    port: PROXY_PORT,
+    mode: c.req.query("mode") === "global" ? "global" : "rule",
+    ads: c.req.query("ads") !== "0",
+    connected: state.connected, loc: state.loc, colo: state.colo,
+  });
+  return c.body(body, 200, {
+    "Content-Type": SUB_CONTENT_TYPE[client],
+    "Content-Disposition": `inline; filename="${SUB_FILENAME[client]}"`,
+    "Cache-Control": "no-store",
+    "profile-update-interval": "1",
+  });
 });
 
 // 以下 API 全部需登录
@@ -232,6 +268,15 @@ app.post("/api/settings/lan-ip", async (c) => {
   if (!ip || !validIPv4(String(ip))) return c.json({ error: "IP 格式不正确" }, 400);
   setSetting("lan_ip", String(ip).trim());
   return c.json({ ok: true, ip: String(ip).trim(), proxyPort: PROXY_PORT });
+});
+
+// 订阅 key：查看（无则生成）/ 重置（旧地址立即失效），均需登录
+app.get("/api/settings/subscription", (c) => c.json({ key: subKey(), webPort: WEB_PORT, proxyPort: PROXY_PORT }));
+app.post("/api/settings/subscription/reset", (c) => {
+  setSetting("sub_key", "");
+  const key = subKey();
+  log("warn", "订阅 key 已重置，旧订阅地址失效");
+  return c.json({ ok: true, key, webPort: WEB_PORT, proxyPort: PROXY_PORT });
 });
 
 // ---------- 日志 ----------

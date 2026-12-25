@@ -3,12 +3,12 @@
       <div class="page-head">
         <p class="eyebrow">Settings</p>
         <h2>设置</h2>
-        <p>填局域网 IP 生成带自动分流规则的客户端配置和终端代理命令，或修改管理员密码。</p>
+        <p>填局域网 IP 复制客户端订阅地址和终端代理命令，或修改管理员密码。</p>
       </div>
 
       <div class="card panel cfg-panel">
         <div class="panel-head">
-          <div><h4>客户端配置生成</h4><p>填这台机器的局域网 IP，端口自动识别，生成带规则的完整配置，复制或下载后导入客户端即可自动分流</p></div>
+          <div><h4>客户端订阅</h4><p>填这台机器的局域网 IP，复制订阅地址导入客户端即可自动分流；节点名随 WARP 出口动态更新，刷新订阅自动同步</p></div>
           <span class="pill mono">{{ S.cfg.ip }}:{{ S.proxyPort }}</span>
         </div>
         <div class="cfg-controls">
@@ -49,14 +49,20 @@
             </div>
           </div>
 
+          <div class="field">
+            <label>订阅地址</label>
+            <input class="input mono" :value="S.subKey?subUrl():'正在生成…'" readonly autocomplete="off" spellcheck="false" @click="$event.target.select()">
+            <span class="hint">订阅只在局域网内可达：订阅通，局域网就通。重置 key 后旧地址立即失效，客户端需重新导入。</span>
+          </div>
+
           <div class="cfg-actions">
-            <button type="button" class="btn btn-primary" @click="copyCfg">
+            <button type="button" class="btn btn-primary" @click="copySub">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="12" height="12" rx="2.5"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
-              复制配置
+              复制订阅地址
             </button>
-            <button type="button" class="btn btn-ghost" @click="downloadCfg">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v13M6 11l6 6 6-6M5 21h14"/></svg>
-              下载文件
+            <button type="button" class="btn btn-ghost" @click="resetKey">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36M21 3v6h-6"/></svg>
+              重置 key
             </button>
           </div>
 
@@ -114,34 +120,31 @@
 <script setup>
 import { ref, computed, watch } from 'vue'
 import Segmented from '../components/Segmented.vue'
-import { S, IC, CFG_META, cfgText, validIPv4, setCfgIp, copyRaw, toast, api, btnLoading } from '../store.js'
+import { S, IC, CFG_META, subUrl, resetSubKey, validIPv4, setCfgIp, copyRaw, toast, api, btnLoading, confirmModal } from '../store.js'
 
 const clients=[
-  {id:'clash',name:'Clash Meta',badge:'推荐',desc:'MetaCubeX meta-rules-dat 规则集（.mrs）：国内直连、国外代理、广告拦截，YAML 完整配置。'},
-  {id:'singbox',name:'sing-box',desc:'SagerNet sing-geosite / sing-geoip 规则集（.srs）：国内直连、国外代理，JSON 完整配置。'},
-  {id:'shadowrocket',name:'Shadowrocket',desc:'Loyalsoldier surge-rules 远程规则集：国内直连、国外代理、广告拦截，.conf 配置。'},
-  {id:'surge',name:'Surge',desc:'Loyalsoldier surge-rules 远程规则集：RULE-SET 自动分流，.conf 配置。'},
+  {id:'clash',name:'Clash Meta',badge:'推荐',desc:'MetaCubeX meta-rules-dat 规则集（.mrs）：国内直连、国外代理、广告拦截，YAML 订阅。'},
+  {id:'singbox',name:'sing-box',desc:'SagerNet sing-geosite / sing-geoip 规则集（.srs）：国内直连、国外代理，JSON 订阅。'},
+  {id:'shadowrocket',name:'Shadowrocket',desc:'Loyalsoldier surge-rules 远程规则集：国内直连、国外代理、广告拦截，.conf 订阅。'},
+  {id:'surge',name:'Surge',desc:'Loyalsoldier surge-rules 远程规则集：RULE-SET 自动分流，.conf 订阅。'},
 ]
 const ipInput=ref(S.cfg.ip)
 watch(()=>S.cfg.ip,v=>{ if(document.activeElement?.id!=='cfg-ip')ipInput.value=v })
 function onIp(e){ ipInput.value=e.target.value; setCfgIp(e.target.value.trim()) }
 function cfgGuard(){
   if(validIPv4(ipInput.value.trim())){ setCfgIp(ipInput.value.trim()); return true }
-  toast('先填对局域网 IP','例如 192.168.1.10，再复制或下载','error')
+  toast('先填对局域网 IP','例如 192.168.1.10，再复制订阅地址','error')
   document.querySelector('#cfg-ip')?.focus(); return false
 }
-function copyCfg(){
+function copySub(){
   if(!cfgGuard())return
-  const meta=CFG_META[S.cfg.client]
-  copyRaw(cfgText(),()=>toast('配置已复制',meta.file+' · 粘贴到 '+meta.name+' 即可'))
+  if(!S.subKey){toast('订阅 key 生成中','稍等一秒再复制','error');return}
+  copyRaw(subUrl(),()=>toast('订阅地址已复制',CFG_META[S.cfg.client].name+' · 粘贴到客户端添加订阅即可'))
 }
-function downloadCfg(){
-  if(!cfgGuard())return
-  const meta=CFG_META[S.cfg.client]
-  const blob=new Blob([cfgText()],{type:'text/plain;charset=utf-8'})
-  const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=meta.file;a.click()
-  setTimeout(()=>URL.revokeObjectURL(a.href),2000)
-  toast('配置已下载',meta.file)
+function resetKey(){
+  confirmModal({title:'重置订阅 key？',desc:'旧订阅地址立即失效，所有客户端需用新地址重新导入。',okText:'重置',icon:IC.info,
+    onOk:async()=>{ try{ await resetSubKey(); toast('key 已重置','旧订阅地址已失效，请复制新地址重新导入','warn') }
+      catch(e){ toast('重置失败',e.message,'error') } }})
 }
 /* terminal proxy commands */
 const termOs=ref('macos')

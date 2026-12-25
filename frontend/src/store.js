@@ -34,7 +34,7 @@ export const S = reactive({
   toasts:[], modal:null, theme:'auto',
   addOpen:false, addType:'zero', addBusy:false, pendingAuth:null,
   logs:[], lastLogId:0, logsLoaded:false, logLive:true,
-  cfg:{ip:'127.0.0.1',client:'clash',mode:'rule',ads:true},
+  cfg:{ip:'127.0.0.1',client:'clash',mode:'rule',ads:true}, subKey:'',
 })
 export const conn = computed(()=> S.busy ? 'connecting' : (S.status?.connected ? 'connected' : 'disconnected'))
 export const activeAccount = computed(()=> S.accounts.find(a=>a.active) || null)
@@ -149,7 +149,7 @@ export async function refreshAccounts(){
   S.accounts=list.map(mapAccount)
 }
 export async function refreshAll(){
-  loadLanIp()
+  loadLanIp(); loadSubKey()
   await Promise.all([refreshStatus(),refreshAccounts(),
     ...(S.logLive?[refreshLogs()]:[])])
 }
@@ -383,16 +383,16 @@ export async function clearLogs(btn){
   finally{restore()}
 }
 
-/* ---------- client config generator ---------- */
+/* ---------- client subscription ---------- */
 export const CFG_META={
   clash:{file:'vh-warp-clash.yaml',name:'Clash Meta',
-    note:'<b>导入：</b>Clash Verge / FlClash 等客户端里新建本地配置导入此 YAML。规则集来源 <span class="mono">MetaCubeX/meta-rules-dat</span>，经 jsDelivr CDN <span class="mono">cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/</span> 加速（国内可达，不走 GitHub 直连），客户端每 24 小时自动更新。'},
+    note:'<b>导入：</b>Clash Verge / FlClash 等客户端里新建远程订阅，粘贴订阅地址。规则集来源 <span class="mono">MetaCubeX/meta-rules-dat</span>，经 jsDelivr CDN <span class="mono">cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/</span> 加速（国内可达，不走 GitHub 直连），客户端每 24 小时自动更新。'},
   singbox:{file:'vh-warp-sing-box.json',name:'sing-box',
-    note:'<b>导入：</b>sing-box 客户端（1.11+）导入此 JSON 为本地配置。规则集来源 <span class="mono">SagerNet/sing-geosite</span> 与 <span class="mono">sing-geoip</span>（.srs），经 jsDelivr CDN <span class="mono">cdn.jsdelivr.net/gh/SagerNet/</span> 加速（国内可达，不走 GitHub 直连），自动更新。'},
+    note:'<b>导入：</b>sing-box 客户端（1.11+）添加远程配置，粘贴订阅地址。规则集来源 <span class="mono">SagerNet/sing-geosite</span> 与 <span class="mono">sing-geoip</span>（.srs），经 jsDelivr CDN <span class="mono">cdn.jsdelivr.net/gh/SagerNet/</span> 加速（国内可达，不走 GitHub 直连），自动更新。'},
   shadowrocket:{file:'vh-warp-shadowrocket.conf',name:'Shadowrocket',
-    note:'<b>导入：</b>Shadowrocket「配置」页导入此 .conf 文件并启用。规则集来源 <span class="mono">Loyalsoldier/surge-rules</span>，经 jsDelivr CDN <span class="mono">cdn.jsdelivr.net/gh/Loyalsoldier/surge-rules@release/</span> 加速（国内可达，不走 GitHub 直连）的远程 RULE-SET。'},
+    note:'<b>导入：</b>Shadowrocket「配置」页右上角 + 添加订阅，粘贴订阅地址并启用。规则集来源 <span class="mono">Loyalsoldier/surge-rules</span>，经 jsDelivr CDN <span class="mono">cdn.jsdelivr.net/gh/Loyalsoldier/surge-rules@release/</span> 加速（国内可达，不走 GitHub 直连）的远程 RULE-SET。'},
   surge:{file:'vh-warp-surge.conf',name:'Surge',
-    note:'<b>导入：</b>Surge「配置」里从文件导入此 .conf 并设为当前配置。规则集来源 <span class="mono">Loyalsoldier/surge-rules</span>，经 jsDelivr CDN <span class="mono">cdn.jsdelivr.net/gh/Loyalsoldier/surge-rules@release/</span> 加速（国内可达，不走 GitHub 直连）的远程 RULE-SET。'},
+    note:'<b>导入：</b>Surge「配置」里从 URL 下载配置，粘贴订阅地址并设为当前配置。规则集来源 <span class="mono">Loyalsoldier/surge-rules</span>，经 jsDelivr CDN <span class="mono">cdn.jsdelivr.net/gh/Loyalsoldier/surge-rules@release/</span> 加速（国内可达，不走 GitHub 直连）的远程 RULE-SET。'},
 }
 export function validIPv4(s){
   const m=/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(String(s).trim())
@@ -409,112 +409,19 @@ export async function loadLanIp(){
   try{ const r=await api('/api/settings/lan-ip')
     if(r&&validIPv4(r.ip||''))S.cfg.ip=r.ip }catch(e){}
 }
-/* 每份配置两个节点：HTTP 与 SOCKS5 同端口（Mixed），代理组默认选 HTTP，可在客户端切换 */
-const NODE_HTTP='Vh-Warp HTTP 协议', NODE_SOCKS='Vh-Warp SOCKS5 协议', NODE_GROUP='代理'
-function cfgClash(){
-  const ip=S.cfg.ip,port=S.proxyPort,global=S.cfg.mode==='global',L=[]
-  L.push('# Vh-Warp · Clash Meta '+(global?'全局代理':'自动分流')+'配置',
-    '# 节点 '+ip+':'+port+'（局域网 Mixed：HTTP + SOCKS5 同端口，双节点默认 HTTP）',
-    '# 规则集来源：MetaCubeX/meta-rules-dat，经 jsDelivr CDN（cdn.jsdelivr.net）加速，国内可达','',
-    'mixed-port: 7890','allow-lan: false','mode: rule','log-level: info','ipv6: true',
-    'external-controller: 127.0.0.1:9090','','dns:','  enable: true','  listen: 127.0.0.1:1053',
-    '  enhanced-mode: fake-ip','  fake-ip-range: 198.18.0.1/16',
-    "  fake-ip-filter: ['*.lan', '*.local']",
-    '  default-nameserver: [223.5.5.5, 119.29.29.29]',
-    '  nameserver: [https://dns.alidns.com/dns-query, https://doh.pub/dns-query]',
-    '  fallback: [https://1.1.1.1/dns-query, https://8.8.8.8/dns-query]',
-    '  fallback-filter: { geoip: true, geoip-code: CN }','',
-    'proxies:',
-    '  - name: '+NODE_HTTP,'    type: http','    server: '+ip,'    port: '+port,
-    '  - name: '+NODE_SOCKS,'    type: socks5','    server: '+ip,'    port: '+port,'',
-    'proxy-groups:','  - name: '+NODE_GROUP,'    type: select',
-    '    proxies: ['+NODE_HTTP+', '+NODE_SOCKS+', DIRECT]','')
-  if(!global){
-    const base='https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/'
-    const prov=(name,behavior,path)=>{ L.push('  '+name+':','    type: http','    behavior: '+behavior,'    format: mrs',
-      '    url: "'+base+path+'"','    path: ./ruleset/'+name+'.mrs','    interval: 86400') }
-    L.push('rule-providers:')
-    prov('private-ip','ipcidr','geoip/private.mrs')
-    if(S.cfg.ads)prov('category-ads-all','domain','geosite/category-ads-all.mrs')
-    prov('cn-domain','domain','geosite/cn.mrs')
-    prov('proxy-domain','domain','geosite/geolocation-!cn.mrs')
-    prov('cn-ip','ipcidr','geoip/cn.mrs')
-    L.push('')
-  }
-  L.push('rules:')
-  L.push(global?'  - IP-CIDR,192.168.0.0/16,DIRECT,no-resolve':'  - RULE-SET,private-ip,DIRECT,no-resolve',
-    '  - IP-CIDR,10.0.0.0/8,DIRECT,no-resolve','  - IP-CIDR,172.16.0.0/12,DIRECT,no-resolve')
-  if(!global){
-    if(S.cfg.ads)L.push('  - RULE-SET,category-ads-all,REJECT')
-    L.push('  - RULE-SET,cn-domain,DIRECT','  - RULE-SET,proxy-domain,'+NODE_GROUP,
-      '  - RULE-SET,cn-ip,DIRECT,no-resolve')
-  }
-  L.push('  - MATCH,'+NODE_GROUP)
-  return L.join('\n')+'\n'
+/* 订阅地址：key 即凭证，只在局域网内可达；节点名随出口动态更新 */
+export async function loadSubKey(){
+  try{ const r=await api('/api/settings/subscription')
+    if(r&&r.key)S.subKey=r.key }catch(e){}
 }
-function cfgSingbox(){
-  const global=S.cfg.mode==='global',rules=[],sets=[]
-  const set=(tag,url)=>sets.push({type:'remote',tag,format:'binary',url,download_detour:NODE_GROUP,update_interval:'1d'})
-  rules.push({ip_is_private:true,outbound:'direct'})
-  if(!global){
-    if(S.cfg.ads){set('geosite-category-ads-all','https://cdn.jsdelivr.net/gh/SagerNet/sing-geosite@rule-set/geosite-category-ads-all.srs')
-      rules.push({rule_set:'geosite-category-ads-all',action:'reject'})}
-    set('geosite-cn','https://cdn.jsdelivr.net/gh/SagerNet/sing-geosite@rule-set/geosite-cn.srs')
-    set('geosite-geolocation-!cn','https://cdn.jsdelivr.net/gh/SagerNet/sing-geosite@rule-set/geosite-geolocation-!cn.srs')
-    set('geoip-cn','https://cdn.jsdelivr.net/gh/SagerNet/sing-geoip@rule-set/geoip-cn.srs')
-    rules.push({rule_set:'geosite-cn',outbound:'direct'},
-      {rule_set:'geosite-geolocation-!cn',outbound:NODE_GROUP},
-      {rule_set:'geoip-cn',outbound:'direct'})
-  }
-  const conf={
-    log:{level:'info',timestamp:true},
-    dns:{servers:[
-      {type:'https',tag:'remote',server:'1.1.1.1',detour:NODE_GROUP},
-      {type:'udp',tag:'local',server:'223.5.5.5',detour:'direct'}],
-      rules:global?[]:[{rule_set:'geosite-cn',server:'local'}],
-      final:'remote',strategy:'prefer_ipv4'},
-    inbounds:[{type:'mixed',tag:'mixed-in',listen:'127.0.0.1',listen_port:2080}],
-    outbounds:[
-      {type:'selector',tag:NODE_GROUP,outbounds:[NODE_HTTP,NODE_SOCKS,'direct'],default:NODE_HTTP},
-      {type:'http',tag:NODE_HTTP,server:S.cfg.ip,server_port:S.proxyPort},
-      {type:'socks',tag:NODE_SOCKS,server:S.cfg.ip,server_port:S.proxyPort,version:'5'},
-      {type:'direct',tag:'direct'}],
-    route:{rules,rule_set:sets,final:NODE_GROUP,auto_detect_interface:true},
-    experimental:{cache_file:{enabled:true}},
-  }
-  if(!sets.length)delete conf.route.rule_set
-  if(!conf.dns.rules.length)delete conf.dns.rules
-  return JSON.stringify(conf,null,2)+'\n'
+export function subUrl(){
+  const q=[]
+  if(S.cfg.mode==='global')q.push('mode=global')
+  if(!S.cfg.ads)q.push('ads=0')
+  return 'http://'+S.cfg.ip+':'+S.webPort+'/sub/'+S.subKey+'/'+S.cfg.client+(q.length?'?'+q.join('&'):'')
 }
-function cfgSurgeLike(client){
-  const global=S.cfg.mode==='global',base='https://cdn.jsdelivr.net/gh/Loyalsoldier/surge-rules@release/',L=[]
-  L.push('# Vh-Warp · '+CFG_META[client].name+' '+(global?'全局代理':'自动分流')+'配置',
-    '# 节点 '+S.cfg.ip+':'+S.proxyPort+'（局域网 Mixed：HTTP + SOCKS5 同端口，双节点默认 HTTP）',
-    '# 规则集来源：Loyalsoldier/surge-rules，经 jsDelivr CDN（cdn.jsdelivr.net）加速，国内可达','',
-    '[General]')
-  if(client==='surge')L.push('loglevel = notify','ipv6 = true',
-    'dns-server = 223.5.5.5, 119.29.29.29, system',
-    'skip-proxy = 192.168.0.0/16, 10.0.0.0/8, 172.16.0.0/12, localhost, *.local')
-  else L.push('bypass-system = true','ipv6 = true',
-    'dns-server = 223.5.5.5, 119.29.29.29',
-    'skip-proxy = 192.168.0.0/16, 10.0.0.0/8, 172.16.0.0/12, localhost, *.local')
-  L.push('','[Proxy]',
-    NODE_HTTP+' = http, '+S.cfg.ip+', '+S.proxyPort,
-    NODE_SOCKS+' = socks5, '+S.cfg.ip+', '+S.proxyPort,'',
-    '[Proxy Group]',NODE_GROUP+' = select, '+NODE_HTTP+', '+NODE_SOCKS+', DIRECT','','[Rule]')
-  L.push('RULE-SET,'+base+'private.txt,DIRECT')
-  if(!global){
-    if(S.cfg.ads)L.push('RULE-SET,'+base+'reject.txt,REJECT')
-    L.push('RULE-SET,'+base+'direct.txt,DIRECT',
-      'RULE-SET,'+base+'proxy.txt,代理',
-      'RULE-SET,'+base+'cncidr.txt,DIRECT',
-      'GEOIP,CN,DIRECT')
-  }
-  L.push('FINAL,'+NODE_GROUP+(client==='surge'?',dns-failed':''),'','[Host]','localhost = 127.0.0.1')
-  return L.join('\n')+'\n'
-}
-export function cfgText(){
-  if(S.cfg.client==='clash')return cfgClash()
-  if(S.cfg.client==='singbox')return cfgSingbox()
-  return cfgSurgeLike(S.cfg.client)
+export async function resetSubKey(){
+  const r=await api('/api/settings/subscription/reset',{method:'POST',body:{}})
+  if(r&&r.key)S.subKey=r.key
+  return S.subKey
 }
