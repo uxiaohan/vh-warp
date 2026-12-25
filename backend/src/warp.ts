@@ -1,4 +1,4 @@
-import { log, listAccounts, getAccount, getSetting, setSetting, type Account } from "./db";
+import { log, listAccounts, getAccount, getSetting, setSetting, recordProbeBucket, probeDots24h, addTrafficBytes, trafficTotals24h, recordReconnect, reconnectStats24h, type Account } from "./db";
 import { decryptSecret } from "./crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { lookup } from "node:dns/promises";
@@ -27,7 +27,8 @@ export interface WarpState {
   gateway: string; // trace gateway: on/off
   connectedSince: number | null; // 隧道建立时间戳，运行时长由此算
   autoRecoveries: number; // 调度自动恢复次数
-  traffic: { downBps: number; upBps: number } | null; // /proc/net/dev 采样速率，拿不到为 null
+  traffic: { downBps: number; upBps: number; totalDown24h: number; totalUp24h: number } | null; // /proc/net/dev 采样速率 + 近24h总量，拿不到为 null
+  manualDisconnected: boolean; // 管理员手动断开：调度暂停探活/重连，探活点记无状态
   failStreak: number;
   allFailed: boolean;
   rssMb: number;
@@ -40,7 +41,7 @@ export const state: WarpState = {
   currentAccountId: null, startedAt: Date.now(),
   lastProbeAt: "", lastProbeOk: false, probeHistory: [], failStreak: 0, allFailed: false,
   rssMb: 0, probeMs: 0, pendingAccountId: null,
-  colo: "", loc: "", gateway: "", connectedSince: null, autoRecoveries: 0, traffic: null,
+  colo: "", loc: "", gateway: "", connectedSince: null, autoRecoveries: reconnectStats24h().count, traffic: null, manualDisconnected: getSetting("manual_disconnected") === "1",
 };
 
 let svcProc: any = null;
@@ -183,6 +184,7 @@ export async function submitRegistrationToken(tokenUrl: string): Promise<boolean
 }
 
 export async function connectWarp(acc?: Account, forceRegister = false): Promise<boolean> {
+  state.manualDisconnected = false; setSetting("manual_disconnected", "0");
   if (!state.available) return false;
   if (acc) {
     // 重启/重连时复用已持久化的注册，避免每次都删注册重新走浏览器授权
@@ -203,9 +205,14 @@ export async function connectWarp(acc?: Account, forceRegister = false): Promise
   return (await applyGlobalModeAndConnect()).ok;
 }
 
-export async function disconnectWarp() {
+export async function disconnectWarp(manual = false) {
   state.connected = false; state.warpOn = false; state.warpValue = "";
   state.connectedSince = null;
+  if (manual) {
+    state.manualDisconnected = true; setSetting("manual_disconnected", "1");
+    state.failStreak = 0;
+    recordProbeBucket("none");
+  }
   if (!state.available) return;
   await warpCli(["disconnect"], 15000);
   log("info", "warp 已断开");
@@ -425,6 +432,7 @@ export async function probe(): Promise<boolean> {
   state.lastProbeOk = ok;
   state.probeHistory.push({ at: state.lastProbeAt, ok, ms: ok ? traceMs : null });
   if (state.probeHistory.length > 50) state.probeHistory.shift();
+  recordProbeBucket(ok ? "ok" : "bad", ok ? traceMs : null);
   log(ok ? "info" : "warn", `探活结论 ${ok ? "通" : "未通"}: Connected=${tunnelUp} warp=${warpSeen || "无"} ip=${exitIp || "无"} colo=${state.colo || "无"} socks=${socks.ok} 延迟=${traceMs ?? "无"}ms 整轮=${Date.now() - t0}ms`);
   return ok;
 }
@@ -446,6 +454,7 @@ export function startScheduler() {
         await restartWarp();
         return;
       }
+      if (state.manualDisconnected) { recordProbeBucket("none"); return; }
       if (!state.available || switching) return;
       const ok = await probe();
       if (ok) { state.failStreak = 0; state.allFailed = false; return; }
@@ -461,7 +470,7 @@ export function startScheduler() {
       if (state.failStreak <= 3) {
         if (Date.now() - lastReconnectAt < 5 * 60 * 1000) { log("warn", "重连冷却中（5 分钟内只重连一次）"); return; }
         lastReconnectAt = Date.now();
-        state.autoRecoveries++;
+        recordReconnect(); state.autoRecoveries = reconnectStats24h().count;
         log("info", "尝试重连 warp");
         await disconnectWarp();
         await connectWarp();
@@ -471,10 +480,11 @@ export function startScheduler() {
         const next = accounts[(idx + 1) % Math.max(accounts.length, 1)];
         state.failStreak = 0;
         if (next && next.id !== state.currentAccountId) {
-          state.autoRecoveries++;
+          recordReconnect(); state.autoRecoveries = reconnectStats24h().count;
           log("warn", `容灾切换到账号: ${next.name}`);
           await switchAccount(next.id);
         } else {
+          recordReconnect(); state.autoRecoveries = reconnectStats24h().count;
           state.allFailed = true;
           log("error", "全部账号探活失败，冷却后重试");
           await restartWarp();
@@ -490,6 +500,7 @@ export function startScheduler() {
 // 添加/切换统一入口：注册后若需浏览器授权（Zero Trust），返回 authUrl 且不回滚，
 // 等用户粘贴 com.cloudflare.warp:// 回调后由 submitRegistrationToken 完成切换。
 export async function activateAccount(id: number): Promise<{ ok: boolean; needsAuth: boolean; authUrl: string; error: string }> {
+  state.manualDisconnected = false; setSetting("manual_disconnected", "0");
   const acc = getAccount(id);
   if (!acc) return { ok: false, needsAuth: false, authUrl: "", error: "账号不存在" };
   if (!state.available) {
@@ -602,16 +613,31 @@ function readNetDev(): { rx: number; tx: number } | null {
   } catch { return null; }
 }
 let lastNetSample: { t: number; rx: number; tx: number } | null = null;
+// 增量先攒内存，30 秒落一次库（10 分钟桶），状态接口把未落库部分一并计入总量
+let pendingDown = 0, pendingUp = 0, lastTrafficFlush = 0;
+function flushTraffic(now: number) {
+  if (pendingDown > 0 || pendingUp > 0) addTrafficBytes(pendingDown, pendingUp, now);
+  pendingDown = 0; pendingUp = 0; lastTrafficFlush = now;
+}
 export function sampleTraffic() {
   const cur = readNetDev();
   if (!cur) { state.traffic = null; lastNetSample = null; return; }
   const now = Date.now();
   if (lastNetSample && now > lastNetSample.t) {
     const dt = (now - lastNetSample.t) / 1000;
-    const down = (cur.rx - lastNetSample.rx) / dt;
-    const up = (cur.tx - lastNetSample.tx) / dt;
+    const dDown = cur.rx - lastNetSample.rx;
+    const dUp = cur.tx - lastNetSample.tx;
     // 计数器回绕/网卡重建时会出现负数，丢弃这一拍
-    state.traffic = down >= 0 && up >= 0 ? { downBps: Math.round(down), upBps: Math.round(up) } : null;
+    if (dDown >= 0 && dUp >= 0) {
+      pendingDown += dDown; pendingUp += dUp;
+      if (now - lastTrafficFlush >= 30_000) flushTraffic(now);
+      const totals = trafficTotals24h(now);
+      state.traffic = {
+        downBps: Math.round(dDown / dt), upBps: Math.round(dUp / dt),
+        totalDown24h: totals.down + Math.round(pendingDown),
+        totalUp24h: totals.up + Math.round(pendingUp),
+      };
+    } else state.traffic = null;
   }
   lastNetSample = { t: now, rx: cur.rx, tx: cur.tx };
 }
@@ -631,8 +657,12 @@ export async function warpSvcPid(): Promise<number | null> {
 }
 
 // 探活统计：平均 / 抖动（相邻成功样本差的平均）/ 丢包率
+export function probeDots() { return probeDots24h(); }
+export function reconnectStats() { return reconnectStats24h(); }
 export function probeStats() {
-  const hist = state.probeHistory;
+  const dots = probeDots24h().filter(d => d.state !== "none");
+  const hist = state.probeHistory.length ? state.probeHistory
+    : dots.map(d => ({ at: new Date(d.at).toISOString(), ok: d.state === "ok", ms: d.ms }));
   const okMs = hist.filter(h => h.ok && h.ms !== null).map(h => h.ms as number);
   const avgMs = okMs.length ? Math.round(okMs.reduce((a, b) => a + b, 0) / okMs.length) : null;
   let jitterMs: number | null = null;

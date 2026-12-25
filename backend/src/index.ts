@@ -5,7 +5,7 @@ import { db, getSetting, setSetting, log, getLogs, clearLogs, listAccounts, getA
 import { encryptSecret } from "./crypto";
 import { startProxy } from "./proxy";
 import { buildExitLocation } from "./exit-location";
-import { state, ensureSvc, checkResolvConf, connectWarp, disconnectWarp, restartWarp, switchAccount, startScheduler, probe, submitRegistrationToken, activateAccount, teamCheck, startTrafficSampler, warpSvcPid, probeStats } from "./warp";
+import { state, ensureSvc, checkResolvConf, connectWarp, disconnectWarp, restartWarp, switchAccount, startScheduler, probe, submitRegistrationToken, activateAccount, teamCheck, startTrafficSampler, warpSvcPid, probeStats, probeDots, reconnectStats } from "./warp";
 
 function parsePort(name: string, fallback: number): number {
   const raw = process.env[name];
@@ -103,7 +103,11 @@ app.get("/api/status", async (c) => {
     connectedSince: state.connectedSince,
     uptimeSec: state.connected && state.connectedSince ? Math.floor((Date.now() - state.connectedSince) / 1000) : 0,
     processUptimeSec: Math.floor((Date.now() - state.startedAt) / 1000),
-    autoRecoveries: state.autoRecoveries,
+    autoRecoveries: reconnectStats().count,
+    lastReconnectAt: reconnectStats().lastAt,
+    failStreak: state.failStreak, failThreshold: 3,
+    manualDisconnected: state.manualDisconnected,
+    probeDots: probeDots(),
     traffic: state.traffic, // { downBps, upBps } | null（拿不到显示 —）
     warpSvcPid: await warpSvcPid(),
     arch: `${process.platform}/${process.arch}`, platform: process.platform, cpuArch: process.arch,
@@ -131,6 +135,19 @@ app.get("/api/accounts", async (c) => {
       teamCheck: a.type === "zero_trust" ? await teamCheck(a) : null });
   }
   return c.json(out);
+});
+app.post("/api/accounts/reorder", async (c) => {
+  const b = await c.req.json().catch(() => ({}));
+  const ids = Array.isArray(b.ids) ? b.ids.map(Number) : [];
+  const all = listAccounts().map(a => a.id);
+  if (ids.length !== all.length || new Set(ids).size !== ids.length || ids.some((id: number) => !all.includes(id)))
+    return c.json({ error: "账号顺序不完整" }, 400);
+  const tx = db.transaction((list: number[]) => {
+    list.forEach((id, i) => db.query("UPDATE accounts SET priority=? WHERE id=?").run(i, id));
+  });
+  tx(ids);
+  log("info", `容灾顺序已调整: ${ids.join(" → ")}`);
+  return c.json({ ok: true });
 });
 app.post("/api/accounts/:id/team-check", async (c) => {
   const acc = getAccount(parseInt(c.req.param("id")));
@@ -176,9 +193,18 @@ app.put("/api/accounts/:id", async (c) => {
   if (b.license_key) db.query("UPDATE accounts SET license_key=? WHERE id=?").run(await encryptSecret(b.license_key), id);
   return c.json({ ok: true });
 });
-app.delete("/api/accounts/:id", (c) => {
-  db.query("DELETE FROM accounts WHERE id=?").run(parseInt(c.req.param("id")));
-  return c.json({ ok: true });
+app.delete("/api/accounts/:id", async (c) => {
+  const id = parseInt(c.req.param("id"));
+  const wasCurrent = state.currentAccountId === id;
+  db.query("DELETE FROM accounts WHERE id=?").run(id);
+  if (state.pendingAccountId === id) { state.pendingAccountId = null; setSetting("pending_account_id", ""); }
+  if (wasCurrent) {
+    state.currentAccountId = null; setSetting("current_account_id", "");
+    if (getSetting("registered_account_id") === String(id)) setSetting("registered_account_id", "");
+    await disconnectWarp(true);
+  }
+  log("warn", `删除账号 id=${id}${wasCurrent ? "（当前账号，隧道已断开）" : ""}`);
+  return c.json({ ok: true, wasCurrent });
 });
 
 // ---------- WARP 控制 ----------
@@ -187,7 +213,7 @@ app.post("/api/warp/connect", async (c) => {
   const acc = state.currentAccountId ? getAccount(state.currentAccountId) : listAccounts().find(a => a.enabled);
   return c.json({ ok: await connectWarp(acc || undefined) });
 });
-app.post("/api/warp/disconnect", async (c) => { await disconnectWarp(); return c.json({ ok: true }); });
+app.post("/api/warp/disconnect", async (c) => { await disconnectWarp(true); return c.json({ ok: true }); });
 app.post("/api/warp/registration-token", async (c) => {
   const { tokenUrl } = await c.req.json().catch(() => ({}));
   if (!tokenUrl || !String(tokenUrl).startsWith("com.cloudflare.warp://"))
@@ -204,7 +230,7 @@ app.post("/api/logs/clear", (c) => { clearLogs(); log("info", "日志已清空")
 
 app.all("/api/*", (c) => c.json({ error: "接口不存在" }, 404));
 
-// ---------- 静态托管 Vue3 产物 ----------
+// ---------- 静态托管前端产物 ----------
 app.use("/*", serveStatic({ root: DIST }));
 app.get("*", async (c) => {
   const f = Bun.file(`${DIST}/index.html`);
@@ -231,7 +257,7 @@ if (savedId) state.currentAccountId = savedId;
 const pendingId = parseInt(getSetting("pending_account_id", "0"));
 if (pendingId) state.pendingAccountId = pendingId;
 const first = (savedId && getAccount(savedId)) || listAccounts().find(a => a.enabled);
-if (state.available && first) connectWarp(first).catch(() => {});
+if (state.available && first && !state.manualDisconnected) connectWarp(first).catch(() => {});
 startScheduler();
 startTrafficSampler();
 log("info", `vh-warp 启动: web=${WEB_PORT} proxy=${PROXY_PORT}`);

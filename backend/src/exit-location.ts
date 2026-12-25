@@ -1,4 +1,4 @@
-// 出口国家展示：只用 Cloudflare trace 的 loc（国家代码）+ colo（机房），不用任何 IP 数据库。
+// 出口国家展示：以 Cloudflare trace 的 colo（机房）所在国家为准，不用任何 IP 数据库。
 // WARP 出口是 Cloudflare anycast 网段，IP 库对这类网段的省市归属估算不准
 // （曾把美国出口估成中国江苏南京），故只显示 trace 给出的出口国家与机房，ISP 固定 Cloudflare。
 
@@ -73,8 +73,10 @@ export interface ExitLocation {
 export function buildExitLocation(locRaw: string, coloRaw: string): ExitLocation {
   const colo = String(coloRaw || "").trim().toUpperCase();
   const coloInfo = COLO_CITIES[colo];
-  // loc 缺失时用 colo 所属国家补齐，同属 trace 信息
-  const loc = String(locRaw || "").trim().toUpperCase() || coloInfo?.[1] || "";
+  // 国家以 colo 机房所在国家为准：trace loc 是客户端归属地，
+  // 会出现 loc=CN + colo=LAX 的矛盾组合（显示成「中国 · LAX 洛杉矶」）。
+  // colo 未收录时才回退 loc。
+  const loc = coloInfo?.[1] || String(locRaw || "").trim().toUpperCase();
   const country = COUNTRY_NAMES[loc] || loc;
   const coloCity = coloInfo?.[0] || "";
   const coloText = colo ? (coloCity ? `${colo} ${coloCity}` : `${colo} 机房`) : "";
