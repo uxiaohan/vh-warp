@@ -50,11 +50,16 @@ export async function api(path, opts={}){
 }
 let toastSeq=0
 export function toast(msg,sub='',type=''){
-  const t={id:++toastSeq,msg,sub,type,in:false,out:false}
+  // 必须 reactive：push 进响应式数组的是原始对象，直接改 t.in 不走 Proxy set，
+  // 不触发重渲染，Toast 会一直 opacity:0，要等下一次轮询重渲染才出现（登录页无轮询则永不出现）
+  const t=reactive({id:++toastSeq,msg,sub,type,in:false,out:false})
   S.toasts.push(t)
-  requestAnimationFrame(()=>requestAnimationFrame(()=>{t.in=true}))
-  setTimeout(()=>{t.out=true;setTimeout(()=>{S.toasts=S.toasts.filter(x=>x!==t)},340)},3400)
-  while(S.toasts.length>3) S.toasts.shift()
+  requestAnimationFrame(()=>{t.in=true})
+  setTimeout(()=>{t.out=true;setTimeout(()=>{S.toasts=S.toasts.filter(x=>x!==t)},200)},3400)
+  // 超上限时让最旧的淡出再移除，不瞬间 shift 掉还没看清的
+  const alive=S.toasts.filter(x=>!x.out)
+  if(alive.length>3){ const old=alive[0]; old.out=true
+    setTimeout(()=>{S.toasts=S.toasts.filter(x=>x!==old)},200) }
 }
 export function confirmModal(opts){ S.modal=opts }
 export function closeModal(){ S.modal=null }
@@ -119,9 +124,10 @@ export async function submitAuth(pw,pw2,btn){
   const restore=btnLoading(btn,S.authMode==='setup'?'正在保存…':'正在登录…')
   try{
     await api(S.authMode==='setup'?'/api/auth/setup':'/api/auth/login',{method:'POST',body:{password:pw}})
-    showApp(); await refreshAll()
+    showApp()
     toast(S.authMode==='setup'?'管理员密码已设置':'欢迎回来',
-      S.status?.connected?('隧道已连接 · 出口 '+(S.status.exitIp||'—')):'隧道当前未连接')
+      S.status?.connected?('隧道已连接 · 出口 '+(S.status.exitIp||'—')):'')
+    refreshAll().catch(()=>{})
     return true
   }catch(err){ toast(S.authMode==='setup'?'设置密码失败':'登录失败',err.message,'error'); return false }
   finally{ restore() }
@@ -143,9 +149,9 @@ export async function refreshAccounts(){
   S.accounts=list.map(mapAccount)
 }
 export async function refreshAll(){
-  await refreshStatus(); loadLanIp()
-  await refreshAccounts()
-  if(S.logLive) await refreshLogs()
+  loadLanIp()
+  await Promise.all([refreshStatus(),refreshAccounts(),
+    ...(S.logLive?[refreshLogs()]:[])])
 }
 function startPolling(){
   if(pollTimer)return
@@ -176,9 +182,9 @@ export async function warpAction(btn,label,path,okMsg){
   S.busy=true; const restore=btnLoading(btn,label)
   try{
     const r=await api(path,{method:'POST',body:{}})
-    await refreshStatus()
     if(r.ok===false)toast('操作未成功','隧道探活未通，详见日志','warn')
-    else toast(okMsg,S.status?.exitIp?('出口 '+S.status.exitIp+' · '+exitText()):'')
+    else toast(okMsg,'')
+    refreshStatus().catch(()=>{})
   }catch(e){toast('操作失败',e.message,'error')}
   finally{S.busy=false;restore()}
 }
@@ -237,7 +243,7 @@ export async function switchAccount(target,btn){
       if(win)win.close()
       toast('切换失败',r.error||'探活未通，已回滚旧账号','error')
     }
-    await refreshAll()
+    refreshAll().catch(()=>{})
   }catch(e){if(win)win.close();toast('切换失败',e.message,'error')}
   finally{S.busy=false;restore()}
 }
@@ -267,7 +273,7 @@ export async function moveAccount(id,dir){
   try{
     await api('/api/accounts/reorder',{method:'POST',body:{ids:S.accounts.map(a=>a.id)}})
     toast('容灾顺序已调整','「'+acc.name+'」现在是第 '+(swapWith+1)+' 顺位','info')
-  }catch(e){ toast('顺序保存失败',e.message,'error'); await refreshAccounts() }
+  }catch(e){ toast('顺序保存失败',e.message,'error'); refreshAccounts().catch(()=>{}) }
 }
 export function deleteAccount(a,btn){
   confirmModal({title:'删除「'+a.name+'」？',
@@ -275,7 +281,7 @@ export function deleteAccount(a,btn){
     okText:'删除',danger:true,icon:IC.trash,
     onOk:async()=>{ const restore=btnLoading(btn,'删除中…')
       try{ const r=await api('/api/accounts/'+a.id,{method:'DELETE'})
-        await refreshAll(); toast('已删除 '+a.name,'',r.wasCurrent?'warn':'info') }
+        toast('已删除 '+a.name,'',r.wasCurrent?'warn':'info'); refreshAll().catch(()=>{}) }
       catch(e){toast('删除失败',e.message,'error')}
       finally{restore()} }})
 }
@@ -302,21 +308,19 @@ export async function submitAdd({name,team,license},btn){
   const win=S.addType==='zero'?window.open('about:blank','_blank'):null
   try{
     const r=await api('/api/accounts',{method:'POST',body})
-    await refreshAll()
     if(r.needsAuth&&r.authUrl){
-      const acc=S.accounts.find(a=>a.id===r.id)
-      S.pendingAuth={accountId:r.id,name:acc?acc.name:(name||body.team),team:teamDomainOf(body.team),authLink:r.authUrl}
+      S.pendingAuth={accountId:r.id,name:name||body.team,team:teamDomainOf(body.team),authLink:r.authUrl}
       if(win)win.location.href=r.authUrl
       toast(win?'已打开 Cloudflare 授权链接':'浏览器拦截了新标签页',
         win?'在新标签页登录确认，完成后把回调链接粘贴回来':'请点下方「重新打开授权链接」',win?'info':'warn')
     }else if(r.switched){
       if(win)win.close(); S.addOpen=false
-      const added=S.accounts.find(a=>a.id===r.id)
-      toast('已添加并切换到 '+(added?added.name:name),TYPE[S.addType].label+' · 隧道重连完成')
+      toast('已添加并切换到 '+(name||body.team||TYPE[S.addType].label),TYPE[S.addType].label+' · 隧道重连完成')
     }else{
       if(win)win.close(); S.addOpen=false
       toast('账号已保存但启用失败',r.error||'探活未通，详见日志','warn')
     }
+    refreshAll().catch(()=>{})
   }catch(err){
     if(win)win.close(); toast('添加失败',err.message,'error')
     await refreshAccounts().catch(()=>{})
@@ -331,10 +335,10 @@ export async function submitCallback(val,btn){
   const restore=btnLoading(btn,'正在完成注册…'); const p=S.pendingAuth
   try{
     const r=await api('/api/warp/registration-token',{method:'POST',body:{tokenUrl:val}})
-    await refreshAll()
     if(r.ok){ S.pendingAuth=null; S.addOpen=false
       toast('已切换到 '+p.name,'Zero Trust 授权完成 · 隧道重连完成') }
     else toast('授权未完成','回调已提交但隧道探活未通，详见日志','warn')
+    refreshAll().catch(()=>{})
   }catch(err){toast('提交回调失败',err.message,'error')}
   finally{S.addBusy=false;S.busy=false;restore()}
   return true
@@ -374,7 +378,7 @@ export async function clearLogs(btn){
   try{
     await api('/api/logs/clear',{method:'POST',body:{}})
     S.logs=[];S.lastLogId=0;S.logsLoaded=false
-    await refreshLogs(); toast('日志已清空','','info')
+    toast('日志已清空','','info'); refreshLogs().catch(()=>{})
   }catch(e){toast('清空失败',e.message,'error')}
   finally{restore()}
 }

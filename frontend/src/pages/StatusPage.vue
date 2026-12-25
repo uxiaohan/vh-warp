@@ -292,7 +292,7 @@ function toggleConn(e){
   else confirmModal({title:'断开连接？',desc:'断开后局域网内所有经 :'+S.proxyPort+' 的代理流量将中断，直到重新连接。',okText:'断开',danger:true,icon:IC.warn,
     onOk:async()=>{ const restore=btnLoading(btn,'断开中…')
       try{ await api('/api/warp/disconnect',{method:'POST',body:{}})
-        await refreshStatus(); toast('隧道已断开','代理入口 :'+S.proxyPort+' 当前不可用','warn') }
+        toast('隧道已断开','代理入口 :'+S.proxyPort+' 当前不可用','warn'); refreshStatus().catch(()=>{}) }
       catch(err){toast('断开失败',err.message,'error')}
       finally{restore()} }})
 }
