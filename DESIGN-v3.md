@@ -7,11 +7,11 @@
 ## 0. v3.1 审计修正（先看这节，推翻 v3 的模式推荐）
 
 查 Cloudflare 官方 Client modes 文档（2026-12-07 更新）后确认，
-v3 把内部 Local proxy 模式当默认推荐是错的，国内环境下它有硬伤：
+v3 把内部 Local proxy 模式当默认推荐是错的，弱网环境下它有硬伤：
 
 - Local proxy 模式**必须 MASQUE over HTTP/3（UDP）**，不支持 WireGuard，
   且 **MASQUE 回退到 HTTP/2 over TCP 443 时该模式直接不工作**；
-  设备必须能用 UDP 到达 MASQUE 入口 IP。国内 UDP 被限速/阻断时，
+  设备必须能用 UDP 到达 MASQUE 入口 IP。UDP 被限速/阻断时，
   隧道不是变慢，而是整条断，且没有 TCP 回退。
 - Local proxy 模式有 **10 秒请求超时**，超时连接被 Cloudflare 断开；
   长连接、流式响应、大文件下载都受影响，不符合「长期不掉线、随连随用」。
@@ -22,7 +22,7 @@ v3 把内部 Local proxy 模式当默认推荐是错的，国内环境下它有�
 
 - **默认：Traffic and DNS 全局模式**（容器网络命名空间内 TUN，
   bridge 网络不变，只暴露 61111+61116）。MASQUE 可回退 TCP 443，
-  国内 UDP 不通时仍有路；代价是需要 NET_ADMIN + /dev/net/tun，
+  UDP 不通时仍有路；代价是需要 NET_ADMIN + /dev/net/tun，
   且 split tunnel 必须排除局域网/Docker 网段保入站回程。
 - **可选：Local proxy 模式**。仅当用户宽带 UDP/HTTP3 实测稳定、
   且接受 10 秒超时限制时在 Web 页手动切换；探活检测到
@@ -46,14 +46,14 @@ API Token 加密密钥不能只由管理员密码派生，否则容器重启后
 
 | 维度 | v2 现状 | v3 优化 |
 |---|---|---|
-| 服务模式 | 全局 TUN 接管路由 | 双模式：默认全局（MASQUE 可回退 TCP 443，国内最稳）；Local proxy 可选（免 TUN，但必须 UDP/HTTP3 且 10 秒超时，见第 0 节） |
+| 服务模式 | 全局 TUN 接管路由 | 双模式：默认全局（MASQUE 可回退 TCP 443，弱网更稳）；Local proxy 可选（免 TUN，但必须 UDP/HTTP3 且 10 秒超时，见第 0 节） |
 | 镜像大小 | Debian+Bun+node_modules | 多阶段构建：Bun compile 单文件二进制 + 前端静态产物，最终镜像只含二进制+warp 客户端+最小运行时；目标 <150MB |
 | 后端运行时 | Bun 跑 TS 源码+依赖目录 | bun build --compile 单可执行文件，启动快、无依赖漂移 |
 | 代理转发 | 线程/回调转发 | Bun 原生 TCP + 背压控制，大缓冲区 256KB，连接池复用探活 |
 | 探活 | curl 外部进程 | 进程内自写 SOCKS5 握手/HTTP CONNECT 探活（Bun fetch 不支持 SOCKS5 代理，不能用） |
 | 日志 | SQLite 全量 | 内存环形缓冲 1000 条 + SQLite 只存关键事件，防写放大 |
 | 账号切换 | 直接切换 | 事务式：先验证新账号连通再切，失败自动回滚旧账号，防抖 60 秒 |
-| DNS | 未定 | 域名解析走隧道（SOCKS5 远程 DNS），防污染防泄漏 |
+| DNS | 未定 | 域名解析走隧道（SOCKS5 远程 DNS），防 DNS 隐私泄漏 |
 | 凭据 | SQLite 明文 Token | AES-GCM 加密存储，页面永不回显，主密钥为数据卷内随机密钥文件（600），不用管理员密码派生 |
 | 健康检查 | curl 探活 | 进程内 /healthz 接口，Docker healthcheck 调本地接口 |
 | 资源 | 512MB 限制 | 实测目标常驻 <128MB，限制 256MB |

@@ -1,17 +1,19 @@
 # vh-warp
 
-🥝 轻量级 Docker 镜像封装 Cloudflare WARP，快速搭建局域网可访问的代理服务，极简部署、极致性能、极其稳定。
+🥝 轻量级 Docker 镜像封装 Cloudflare WARP，为局域网设备提供加密隧道与隐私保护：公共 Wi-Fi 防窃听、流量加密、局域网共享安全连接。极简部署、极致性能、极其稳定。
+
+> 本项目用于保护用户隐私与网络安全，请在遵守所在地法律法规的前提下使用。
 
 GitHub：[uxiaohan/vh-warp](https://github.com/uxiaohan/vh-warp) · Docker Hub：[uxiaohan/vh-warp](https://hub.docker.com/r/uxiaohan/vh-warp) · GHCR：`ghcr.io/uxiaohan/vh-warp`
 
 ## ✨ 特性
 
 - 🚀 一键部署 — Docker Compose 启动，零配置上手
-- ⚡ MASQUE 隧道 — UDP 不通自动回退 TCP 443，国内链路更稳
-- 🔀 双协议代理 — Mixed SOCKS5 + HTTP，单端口 `61111` 自动识别
+- ⚡ MASQUE 加密隧道 — UDP 不通自动回退 TCP 443，弱网环境更稳
+- 🔀 双协议安全连接 — Mixed SOCKS5 + HTTP，单端口 `61111` 自动识别，局域网设备共享加密隧道
 - 🖥️ Web 管理 — 端口 `61116`；未设密只显示首次设置，设密后只显示登录
 - 👤 多账号 — 普通免费 / WARP+ / Zero Trust，弹窗添加后默认自动切换；列表上下移调整容灾顺序
-- 🌍 出口国家 — 按 colo 机房所在国家显示（如「美国·洛杉矶（LAX 机房）」），机房由 Cloudflare 分配
+- 🌍 连接节点 — 按 colo 机房位置显示（如「美国·洛杉矶（LAX 机房）」），机房由 Cloudflare 分配
 - 🟢 探活点阵 — 近 24 小时每 10 分钟一点（通绿 / 不通红 / 断开灰），悬浮看时间状态，可用率不计断开
 - 📊 流量统计 — 实时上下行速率 + 近 24 小时总下载 / 总上传，重启不丢
 - ✅ Team 检测 — 每个 Zero Trust 账号卡片本地检测注册 / 连通 / MASQUE / 全局模式，异常给后台调整提示
@@ -19,8 +21,8 @@ GitHub：[uxiaohan/vh-warp](https://github.com/uxiaohan/vh-warp) · Docker Hub�
 - ⏳ 按钮 loading — 探活 / 重启 / 切换等操作按钮内转圈禁用，状态一目了然
 - 🔑 密钥加密 — WARP+ 密钥 AES-GCM 加密存储，页面不回显
 - 💾 注册持久化 — 数据卷保存注册状态，容器重建不用重新授权
-- 🧾 客户端订阅 — 设置页填局域网 IP（默认 127.0.0.1，落库保存），端口自动识别，复制订阅地址导入 Clash Meta / sing-box / Shadowrocket / Surge 即可自动分流（随机 key 即凭证，可重置、旧地址立即失效；订阅只在局域网内可达；双节点名随 WARP 出口动态更新，如「Vh-Warp · 美国洛杉矶 LAX · HTTP」，代理组默认 HTTP；规则集走 jsDelivr CDN，国内可达；局域网直连默认开启）
-- ⌨️ 终端命令 — Mac / Windows / Linux（默认 Mac）× HTTP / SOCKS5（默认 HTTP）终端代理命令一键复制
+- 🧾 客户端订阅 — 设置页填局域网 IP（默认 127.0.0.1，落库保存），端口自动识别，复制订阅地址导入 Clash Meta / sing-box / Shadowrocket / Surge 即可按规则走加密隧道（随机 key 即凭证，可重置、旧地址立即失效；订阅只在局域网内可达；双连接名随 WARP 连接节点动态更新，如「Vh-Warp · 美国洛杉矶 LAX · HTTP」，连接组默认 HTTP；规则集走 jsDelivr CDN；局域网直连默认开启）
+- ⌨️ 终端命令 — Mac / Windows / Linux（默认 Mac）× HTTP / SOCKS5（默认 HTTP）终端安全连接命令一键复制
 - 🧩 多架构 — amd64 / arm64，服务器、软路由、树莓派均可
 
 ![vh-warp 管理台：状态页与多账号页](docs/screenshot.png)
@@ -39,12 +41,12 @@ services:
     container_name: vh-warp
     restart: always
     ports:
-      - "${PROXY_PORT:-61111}:${PROXY_PORT:-61111}"   # 代理 SOCKS5 + HTTP
+      - "${PROXY_PORT:-61111}:${PROXY_PORT:-61111}"   # 安全连接 SOCKS5 + HTTP
       - "${WEB_PORT:-61116}:${WEB_PORT:-61116}"       # Web 管理
     environment:
       - WEB_PORT=${WEB_PORT:-61116}
       - PROXY_PORT=${PROXY_PORT:-61111}
-    # 必须显式 DNS：Docker 内嵌 DNS 127.0.0.11 查询绕过隧道（泄漏/污染）
+    # 必须显式 DNS：Docker 内嵌 DNS 127.0.0.11 查询不走加密隧道（DNS 隐私泄漏）
     dns: [1.1.1.1, 1.0.0.1, 223.5.5.5]
     dns_opt: ["timeout:2", "attempts:1"]
     cap_add:
@@ -80,10 +82,10 @@ docker compose up -d
 1. 🔐 打开 `http://<局域网IP>:61116`，首次设置管理员密码（最少 8 位），之后密码登录。
 2. 👤 「账号」页点「添加账号」弹窗添加，添加成功默认自动切换；列表顺序即容灾顺序，用顺位胶囊上下移调整。
 3. 🏢 Zero Trust 只填团队名，点添加直接跳转 Cloudflare 授权页；授权后复制浏览器跳转的 `com.cloudflare.warp://` 整条链接，粘贴回页面提交（容器无桌面，回调无法自动唤起）。授权只需一次。
-4. 📱 设备代理填 `<局域网IP>:61111`，SOCKS5 / HTTP 均可。
-5. 📊 状态页看连接状态、出口 IP 与出口国家、24 小时探活点阵、自动重连 / 连续失败、近 24 小时流量总量；连接 / 断开为单按钮双状态。日志页固定高度、增量追加无感刷新，默认自动滚动到最新，可暂停。设置页复制客户端订阅地址 / 终端代理命令、修改管理员密码（改密成功强制退出全部 session，需用新密码重新登录）。
+4. 📱 设备安全连接填 `<局域网IP>:61111`，SOCKS5 / HTTP 均可，流量经加密隧道传输。
+5. 📊 状态页看连接状态、连接 IP 与连接节点、24 小时探活点阵、自动重连 / 连续失败、近 24 小时流量总量；连接 / 断开为单按钮双状态。日志页固定高度、增量追加无感刷新，默认自动滚动到最新，可暂停。设置页复制客户端订阅地址 / 终端安全连接命令、修改管理员密码（改密成功强制退出全部 session，需用新密码重新登录）。
 
-> Zero Trust 建议为本节点建专用 Device profile，不要改团队默认 profile，以免影响其他设备。
+> Zero Trust 建议为本设备建专用 Device profile，不要改团队默认 profile，以免影响其他设备。
 
 ## 💻 运行环境
 
@@ -98,7 +100,7 @@ docker compose up -d
 ## 💓 容灾机制
 
 ```text
-每 30 秒探活（Connected 为主判定，HTTPS trace warp=on/plus，出口 IP 兜底）
+每 30 秒探活（Connected 为主判定，HTTPS trace warp=on/plus，连接 IP 兜底）
   └─ 失败 → 自动重连（冷却防抖，不循环抖动）
        └─ 多次失败 → 切换下一个启用账号
             └─ 切换失败 → 回滚旧账号
@@ -118,9 +120,9 @@ warp-svc 崩溃指数退避拉起；全部账号失败持续重试并在状态�
 
 ## ⚠️ 注意事项
 
-- 🚫 代理 / Web 端口**不可映射到公网**；代理无密码，仅限局域网信任环境。
-- 🌐 出口是 Cloudflare 机房 IP，不是住宅 IP。
-- 🔌 代理仅 TCP，不支持 SOCKS5 UDP ASSOCIATE。
+- 🚫 安全连接 / Web 端口**不可映射到公网**；连接无密码，仅限局域网信任环境。
+- 🌐 连接 IP 为 Cloudflare 机房 IP。
+- 🔌 安全连接仅 TCP，不支持 SOCKS5 UDP ASSOCIATE。
 - 🛠️ 技术栈：前端 Vue 3（SFC 组件化）+ Vite 编译，后端 Bun + Hono + SQLite 托管构建产物，Docker 多阶段构建、最终镜像只带 dist 与 Bun 编译的单二进制（不带源码与 node_modules）· Cloudflare 官方无头客户端 `cloudflare-mesh`。预览单文件由 `scripts/inline-preview.mjs` 把 dist 内联成单个 HTML，与项目同一份编译产物。
 
 ## 📄 License
