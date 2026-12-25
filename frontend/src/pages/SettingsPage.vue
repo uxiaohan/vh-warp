@@ -72,7 +72,7 @@
           </div>
 
           <div class="term-controls">
-            <Segmented v-model="termOs" label="操作系统" :options="[{value:'linux',label:'Linux'},{value:'macos',label:'macOS'},{value:'windows',label:'Windows'}]" />
+            <Segmented v-model="termOs" label="操作系统" :options="[{value:'macos',label:'Mac'},{value:'windows',label:'Windows'},{value:'linux',label:'Linux'}]" />
             <Segmented v-model="termProto" label="代理协议" :options="[{value:'http',label:'HTTP 协议'},{value:'socks5',label:'SOCKS5 协议'}]" />
           </div>
           <p class="term-proto-hint">{{ termProto==='socks5'?'SOCKS5 协议：命令里用 socks5h，域名在代理端解析，避免本地 DNS 污染 / 泄漏。':'HTTP 协议：兼容性最好，curl / git / npm / pip 等大多数工具直接可用。' }}</p>
@@ -144,9 +144,9 @@ function downloadCfg(){
   toast('配置已下载',meta.file)
 }
 /* terminal proxy commands */
-const termOs=ref(/Win/i.test(navigator.userAgent)?'windows':(/Mac/i.test(navigator.userAgent)?'macos':'linux'))
+const termOs=ref('macos')
 const termProto=ref('http'), copiedIdx=ref(-1)
-const TERM_OS_NAME={linux:'Linux',macos:'macOS',windows:'Windows'}
+const TERM_OS_NAME={macos:'Mac',windows:'Windows',linux:'Linux'}
 const termCommands=computed(()=>{
   const url=(termProto.value==='socks5'?'socks5h://':'http://')+S.cfg.ip+':'+S.proxyPort
   const vars=['http_proxy','https_proxy','all_proxy']

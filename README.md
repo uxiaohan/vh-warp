@@ -19,8 +19,8 @@ GitHub：[uxiaohan/vh-warp](https://github.com/uxiaohan/vh-warp) · Docker Hub�
 - ⏳ 按钮 loading — 探活 / 重启 / 切换等操作按钮内转圈禁用，状态一目了然
 - 🔑 密钥加密 — WARP+ 密钥 AES-GCM 加密存储，页面不回显
 - 💾 注册持久化 — 数据卷保存注册状态，容器重建不用重新授权
-- 🧾 配置生成 — 设置页填局域网 IP（默认 127.0.0.1，落库保存），端口自动识别，一键复制 / 下载 Clash Meta / sing-box / Shadowrocket / Surge 带自动分流规则的完整配置（规则集走 jsDelivr CDN，国内可达；局域网直连默认开启）
-- ⌨️ 终端命令 — Linux / macOS / Windows × HTTP / SOCKS5 终端代理命令一键复制
+- 🧾 配置生成 — 设置页填局域网 IP（默认 127.0.0.1，落库保存），端口自动识别，一键复制 / 下载 Clash Meta / sing-box / Shadowrocket / Surge 带自动分流规则的完整配置（每份含「Vh-Warp HTTP 协议」「Vh-Warp SOCKS5 协议」双节点，代理组默认 HTTP；规则集走 jsDelivr CDN，国内可达；局域网直连默认开启）
+- ⌨️ 终端命令 — Mac / Windows / Linux（默认 Mac）× HTTP / SOCKS5（默认 HTTP）终端代理命令一键复制
 - 🧩 多架构 — amd64 / arm64，服务器、软路由、树莓派均可
 
 ![vh-warp 管理台：状态页与多账号页](docs/screenshot.png)

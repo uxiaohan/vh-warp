@@ -158,7 +158,7 @@ svg{display:block;flex:none}
 .segmented button{position:relative;z-index:1;flex:1;height:36px;padding:0 16px;border-radius:999px;font-size:13.5px;font-weight:550;color:var(--ink2);
   display:flex;align-items:center;justify-content:center;gap:7px;transition:color .25s var(--ease),transform .15s}
 .segmented button:active{transform:scale(.96)}
-.segmented button.active{color:var(--ink)}
+.segmented button.active{color:var(--ink);font-weight:650}
 .segmented button svg{width:15px;height:15px}
 
 /* chips */

@@ -409,10 +409,12 @@ export async function loadLanIp(){
   try{ const r=await api('/api/settings/lan-ip')
     if(r&&validIPv4(r.ip||''))S.cfg.ip=r.ip }catch(e){}
 }
+/* 每份配置两个节点：HTTP 与 SOCKS5 同端口（Mixed），代理组默认选 HTTP，可在客户端切换 */
+const NODE_HTTP='Vh-Warp HTTP 协议', NODE_SOCKS='Vh-Warp SOCKS5 协议', NODE_GROUP='代理'
 function cfgClash(){
   const ip=S.cfg.ip,port=S.proxyPort,global=S.cfg.mode==='global',L=[]
   L.push('# Vh-Warp · Clash Meta '+(global?'全局代理':'自动分流')+'配置',
-    '# 节点 '+ip+':'+port+'（局域网 SOCKS5）',
+    '# 节点 '+ip+':'+port+'（局域网 Mixed：HTTP + SOCKS5 同端口，双节点默认 HTTP）',
     '# 规则集来源：MetaCubeX/meta-rules-dat，经 jsDelivr CDN（cdn.jsdelivr.net）加速，国内可达','',
     'mixed-port: 7890','allow-lan: false','mode: rule','log-level: info','ipv6: true',
     'external-controller: 127.0.0.1:9090','','dns:','  enable: true','  listen: 127.0.0.1:1053',
@@ -422,9 +424,11 @@ function cfgClash(){
     '  nameserver: [https://dns.alidns.com/dns-query, https://doh.pub/dns-query]',
     '  fallback: [https://1.1.1.1/dns-query, https://8.8.8.8/dns-query]',
     '  fallback-filter: { geoip: true, geoip-code: CN }','',
-    'proxies:','  - name: Vh-Warp','    type: socks5','    server: '+ip,
-    '    port: '+port,'    udp: true','','proxy-groups:','  - name: 代理',
-    '    type: select','    proxies: [Vh-Warp, DIRECT]','')
+    'proxies:',
+    '  - name: '+NODE_HTTP,'    type: http','    server: '+ip,'    port: '+port,
+    '  - name: '+NODE_SOCKS,'    type: socks5','    server: '+ip,'    port: '+port,'',
+    'proxy-groups:','  - name: '+NODE_GROUP,'    type: select',
+    '    proxies: ['+NODE_HTTP+', '+NODE_SOCKS+', DIRECT]','')
   if(!global){
     const base='https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/'
     const prov=(name,behavior,path)=>{ L.push('  '+name+':','    type: http','    behavior: '+behavior,'    format: mrs',
@@ -442,15 +446,15 @@ function cfgClash(){
     '  - IP-CIDR,10.0.0.0/8,DIRECT,no-resolve','  - IP-CIDR,172.16.0.0/12,DIRECT,no-resolve')
   if(!global){
     if(S.cfg.ads)L.push('  - RULE-SET,category-ads-all,REJECT')
-    L.push('  - RULE-SET,cn-domain,DIRECT','  - RULE-SET,proxy-domain,代理',
+    L.push('  - RULE-SET,cn-domain,DIRECT','  - RULE-SET,proxy-domain,'+NODE_GROUP,
       '  - RULE-SET,cn-ip,DIRECT,no-resolve')
   }
-  L.push('  - MATCH,代理')
+  L.push('  - MATCH,'+NODE_GROUP)
   return L.join('\n')+'\n'
 }
 function cfgSingbox(){
   const global=S.cfg.mode==='global',rules=[],sets=[]
-  const set=(tag,url)=>sets.push({type:'remote',tag,format:'binary',url,download_detour:'Vh-Warp',update_interval:'1d'})
+  const set=(tag,url)=>sets.push({type:'remote',tag,format:'binary',url,download_detour:NODE_GROUP,update_interval:'1d'})
   rules.push({ip_is_private:true,outbound:'direct'})
   if(!global){
     if(S.cfg.ads){set('geosite-category-ads-all','https://cdn.jsdelivr.net/gh/SagerNet/sing-geosite@rule-set/geosite-category-ads-all.srs')
@@ -459,21 +463,23 @@ function cfgSingbox(){
     set('geosite-geolocation-!cn','https://cdn.jsdelivr.net/gh/SagerNet/sing-geosite@rule-set/geosite-geolocation-!cn.srs')
     set('geoip-cn','https://cdn.jsdelivr.net/gh/SagerNet/sing-geoip@rule-set/geoip-cn.srs')
     rules.push({rule_set:'geosite-cn',outbound:'direct'},
-      {rule_set:'geosite-geolocation-!cn',outbound:'Vh-Warp'},
+      {rule_set:'geosite-geolocation-!cn',outbound:NODE_GROUP},
       {rule_set:'geoip-cn',outbound:'direct'})
   }
   const conf={
     log:{level:'info',timestamp:true},
     dns:{servers:[
-      {type:'https',tag:'remote',server:'1.1.1.1',detour:'Vh-Warp'},
+      {type:'https',tag:'remote',server:'1.1.1.1',detour:NODE_GROUP},
       {type:'udp',tag:'local',server:'223.5.5.5',detour:'direct'}],
       rules:global?[]:[{rule_set:'geosite-cn',server:'local'}],
       final:'remote',strategy:'prefer_ipv4'},
     inbounds:[{type:'mixed',tag:'mixed-in',listen:'127.0.0.1',listen_port:2080}],
     outbounds:[
-      {type:'socks',tag:'Vh-Warp',server:S.cfg.ip,server_port:S.proxyPort,version:'5'},
+      {type:'selector',tag:NODE_GROUP,outbounds:[NODE_HTTP,NODE_SOCKS,'direct'],default:NODE_HTTP},
+      {type:'http',tag:NODE_HTTP,server:S.cfg.ip,server_port:S.proxyPort},
+      {type:'socks',tag:NODE_SOCKS,server:S.cfg.ip,server_port:S.proxyPort,version:'5'},
       {type:'direct',tag:'direct'}],
-    route:{rules,rule_set:sets,final:'Vh-Warp',auto_detect_interface:true},
+    route:{rules,rule_set:sets,final:NODE_GROUP,auto_detect_interface:true},
     experimental:{cache_file:{enabled:true}},
   }
   if(!sets.length)delete conf.route.rule_set
@@ -483,7 +489,7 @@ function cfgSingbox(){
 function cfgSurgeLike(client){
   const global=S.cfg.mode==='global',base='https://cdn.jsdelivr.net/gh/Loyalsoldier/surge-rules@release/',L=[]
   L.push('# Vh-Warp · '+CFG_META[client].name+' '+(global?'全局代理':'自动分流')+'配置',
-    '# 节点 '+S.cfg.ip+':'+S.proxyPort+'（局域网 SOCKS5）',
+    '# 节点 '+S.cfg.ip+':'+S.proxyPort+'（局域网 Mixed：HTTP + SOCKS5 同端口，双节点默认 HTTP）',
     '# 规则集来源：Loyalsoldier/surge-rules，经 jsDelivr CDN（cdn.jsdelivr.net）加速，国内可达','',
     '[General]')
   if(client==='surge')L.push('loglevel = notify','ipv6 = true',
@@ -492,8 +498,10 @@ function cfgSurgeLike(client){
   else L.push('bypass-system = true','ipv6 = true',
     'dns-server = 223.5.5.5, 119.29.29.29',
     'skip-proxy = 192.168.0.0/16, 10.0.0.0/8, 172.16.0.0/12, localhost, *.local')
-  L.push('','[Proxy]','Vh-Warp = socks5, '+S.cfg.ip+', '+S.proxyPort,'',
-    '[Proxy Group]','代理 = select, Vh-Warp, DIRECT','','[Rule]')
+  L.push('','[Proxy]',
+    NODE_HTTP+' = http, '+S.cfg.ip+', '+S.proxyPort,
+    NODE_SOCKS+' = socks5, '+S.cfg.ip+', '+S.proxyPort,'',
+    '[Proxy Group]',NODE_GROUP+' = select, '+NODE_HTTP+', '+NODE_SOCKS+', DIRECT','','[Rule]')
   L.push('RULE-SET,'+base+'private.txt,DIRECT')
   if(!global){
     if(S.cfg.ads)L.push('RULE-SET,'+base+'reject.txt,REJECT')
@@ -502,7 +510,7 @@ function cfgSurgeLike(client){
       'RULE-SET,'+base+'cncidr.txt,DIRECT',
       'GEOIP,CN,DIRECT')
   }
-  L.push('FINAL,代理'+(client==='surge'?',dns-failed':''),'','[Host]','localhost = 127.0.0.1')
+  L.push('FINAL,'+NODE_GROUP+(client==='surge'?',dns-failed':''),'','[Host]','localhost = 127.0.0.1')
   return L.join('\n')+'\n'
 }
 export function cfgText(){
