@@ -48,7 +48,9 @@ function head(client: SubClient, o: SubOptions): string[] {
 function cfgClash(o: SubOptions, n: { http: string; socks: string }): string {
   const global = o.mode === "global", L: string[] = [...head("clash", o), "",
     "mixed-port: 7890", "allow-lan: false", "mode: rule", "log-level: info", "ipv6: true",
-    "external-controller: 127.0.0.1:9090", "", "dns:", "  enable: true", "  listen: 127.0.0.1:1053",
+    "external-controller: 127.0.0.1:9090",
+    "geox-url:", "  geoip: https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geoip.metadb",
+    "  mmdb: https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geoip.metadb", "", "dns:", "  enable: true", "  listen: 127.0.0.1:1053",
     "  enhanced-mode: fake-ip", "  fake-ip-range: 198.18.0.1/16",
     "  fake-ip-filter: ['*.lan', '*.local']",
     "  default-nameserver: [223.5.5.5, 119.29.29.29]",
@@ -75,7 +77,8 @@ function cfgClash(o: SubOptions, n: { http: string; socks: string }): string {
     L.push("");
   }
   L.push("rules:");
-  L.push(global ? "  - IP-CIDR,192.168.0.0/16,DIRECT,no-resolve" : "  - RULE-SET,private-ip,DIRECT,no-resolve",
+  if (!global) L.push("  - RULE-SET,private-ip,DIRECT,no-resolve");
+  L.push("  - IP-CIDR,192.168.0.0/16,DIRECT,no-resolve",
     "  - IP-CIDR,10.0.0.0/8,DIRECT,no-resolve", "  - IP-CIDR,172.16.0.0/12,DIRECT,no-resolve");
   if (!global) {
     if (o.ads) L.push("  - RULE-SET,category-ads-all,REJECT");
@@ -118,7 +121,7 @@ function cfgSingbox(o: SubOptions, n: { http: string; socks: string }): string {
       { type: "http", tag: n.http, server: o.ip, server_port: o.port },
       { type: "socks", tag: n.socks, server: o.ip, server_port: o.port, version: "5" },
       { type: "direct", tag: "direct" }],
-    route: { rules, rule_set: sets, final: GROUP, auto_detect_interface: true },
+    route: { rules, rule_set: sets, final: GROUP, auto_detect_interface: true, default_domain_resolver: "local" },
     experimental: { cache_file: { enabled: true } },
   };
   if (!sets.length) delete conf.route.rule_set;
