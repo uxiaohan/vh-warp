@@ -25,7 +25,7 @@ GitHub：[uxiaohan/vh-warp](https://github.com/uxiaohan/vh-warp) · Docker Hub�
 - ⌨️ 终端命令 — Mac / Windows / Linux（默认 Mac）× HTTP / SOCKS5（默认 HTTP）终端安全连接命令一键复制
 - 🧩 多架构 — amd64 / arm64，服务器、软路由、树莓派均可
 
-![vh-warp 管理台：状态页与多账号页](docs/screenshot.png)
+![vh-warp 管理台：状态页与多账号页](https://raw.githubusercontent.com/uxiaohan/vh-warp/main/docs/screenshot.png)
 
 <p align="center">左：状态页（探活点阵 / 自动重连） · 右：多账号页（容灾顺序可调）</p>
 
@@ -127,4 +127,4 @@ warp-svc 崩溃指数退避拉起；全部账号失败持续重试并在状态�
 
 ## 📄 License
 
-[MIT](LICENSE)
+[MIT](https://github.com/uxiaohan/vh-warp/blob/main/LICENSE)
