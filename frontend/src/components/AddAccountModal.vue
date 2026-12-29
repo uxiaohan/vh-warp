@@ -14,7 +14,7 @@
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
       </button>
     </div>
-    <form class="add-form" novalidate @submit.prevent="submit">
+    <form v-if="!S.pendingAuth" class="add-form" novalidate @submit.prevent="submit">
       <div class="field">
         <label id="add-type-label">账号类型</label>
         <div class="select" :class="{open:selectOpen}" ref="selectEl">
@@ -53,15 +53,15 @@
         <label for="add-name">账号名称 <span style="color:var(--ink3);font-weight:400">（可选，留空自动命名）</span></label>
         <input class="input" id="add-name" v-model="name" placeholder="例如：公司团队 / 备用免费号">
       </div>
-      <button type="submit" class="btn btn-primary add-submit" ref="submitBtn">
-        <span>{{ S.addType==='zero'?'添加并打开授权链接':'添加并切换到此账号' }}</span>
+      <button type="submit" class="btn btn-primary add-submit" :disabled="S.addBusy">
+        <span v-if="S.addBusy" class="spinner"></span><span>{{ S.addBusy?'添加中…':(S.addType==='zero'?'添加并打开授权链接':'添加并切换到此账号') }}</span>
         <svg v-if="S.addType==='zero'" class="arr" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17 17 7M8 7h9v9"/></svg>
         <svg v-else class="arr" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
       </button>
       <p class="add-note">{{ note }}</p>
     </form>
 
-    <div v-if="S.pendingAuth" class="callback-box">
+    <div v-else class="callback-box">
       <h4>完成授权<span class="pill warn" style="height:22px;font-size:11px"><span class="dot"></span>待授权</span></h4>
       <p class="cb-desc">在新标签页登录 Cloudflare 并确认授权；授权后浏览器会跳转到 <span class="mono">com.cloudflare.warp://…</span>，把<b>整条链接复制</b>粘贴到下方提交，提交后自动切换到 <b>{{ S.pendingAuth.name }}</b>。</p>
       <div class="link-card">
@@ -78,7 +78,7 @@
         <span class="hint">容器没有桌面环境，回调无法自动唤起，所以要手动粘贴整条链接。</span>
       </div>
       <div class="cb-actions">
-        <button type="button" class="btn btn-primary" ref="cbBtn" @click="submitCb">提交回调并切换到此账号</button>
+        <button type="button" class="btn btn-primary" :disabled="S.addBusy" @click="submitCb"><span v-if="S.addBusy" class="spinner"></span><span>{{ S.addBusy?'正在完成注册…':'提交回调并切换到此账号' }}</span></button>
       </div>
     </div>
   </div>
@@ -103,11 +103,11 @@ function close(){
   if(S.pendingAuth)toast('账号已保存为「待授权」','点「添加账号」可继续粘贴回调链接','info')
 }
 async function submit(){
-  await submitAdd({name:name.value.trim(),team:team.value.trim(),license:license.value.trim()},submitBtn.value)
+  await submitAdd({name:name.value.trim(),team:team.value.trim(),license:license.value.trim()},null)
   if(!S.addOpen){name.value='';team.value='';license.value=''}
 }
 async function submitCb(){
-  const ok=await submitCallback(cb.value.trim(),cbBtn.value)
+  const ok=await submitCallback(cb.value.trim(),null)
   if(!ok){ shaking.value=false; requestAnimationFrame(()=>{shaking.value=true
     document.querySelector('#cb-input')?.focus()}) }
   else cb.value=''
@@ -123,7 +123,7 @@ watch(()=>S.addOpen,open=>{
 watch(()=>S.pendingAuth,p=>{
   if(p){ S.addOpen=true; cb.value=''
     nextTick(()=>setTimeout(()=>{
-      modalEl.value?.scrollTo({top:modalEl.value.scrollHeight,behavior:'smooth'})
+      modalEl.value?.scrollTo({top:0,behavior:'smooth'})
       document.querySelector('#cb-input')?.focus({preventScroll:true})
     },120)) }
 })

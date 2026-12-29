@@ -698,7 +698,7 @@ a.foot-tag:hover .ext{transform:translate(1px,-1px);color:var(--ink)}
 .shake{animation:shake .42s var(--ease)}
 @keyframes shake{0%,100%{transform:none}20%{transform:translateX(-6px)}45%{transform:translateX(6px)}70%{transform:translateX(-4px)}90%{transform:translateX(3px)}}
 .callback-box[hidden]{display:none!important}
-.callback-box{margin-top:20px;padding-top:20px;border-top:1px dashed var(--line2);
+.callback-box{margin-top:4px;
   display:flex;flex-direction:column;gap:14px;animation:swap .45s var(--ease) both}
 .callback-box h4{font-size:15.5px;font-weight:650;letter-spacing:-.02em;display:flex;align-items:center;gap:9px;flex-wrap:wrap}
 .callback-box .cb-desc{font-size:13px;color:var(--ink2);line-height:1.6;margin-top:-6px}
