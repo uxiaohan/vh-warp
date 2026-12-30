@@ -91,12 +91,30 @@ function keyEq(a: string, b: string): boolean {
   for (let i = 0; i < a.length; i++) d |= a.charCodeAt(i) ^ b.charCodeAt(i);
   return d === 0;
 }
+function validHost(s: string) {
+  const v = String(s).trim();
+  return validIPv4(v) || (/^(?=.{1,253}$)[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?)+$/.test(v) && !v.includes(".."));
+}
+function lanIpAuto() {
+  const a = getSetting("lan_ip_auto", "");
+  if (a === "1") return true;
+  if (a === "0") return false;
+  // 旧版本没存过 auto：只填过默认 127.0.0.1 的视为跟随，手填过真实 IP 的视为固定
+  const ip = getSetting("lan_ip", "127.0.0.1") || "127.0.0.1";
+  return ip === "127.0.0.1";
+}
+function subHost(c: any) {
+  if (!lanIpAuto()) return getSetting("lan_ip", "127.0.0.1") || "127.0.0.1";
+  const host = String(c.req.header("host") || "").replace(/:\d+$/, "").replace(/^\[|\]$/g, "");
+  if (host === "localhost" || host === "::1") return "127.0.0.1";
+  return validHost(host) ? host : (getSetting("lan_ip", "127.0.0.1") || "127.0.0.1");
+}
 app.get("/sub/:key/:client", (c) => {
   const client = c.req.param("client") as SubClient;
   if (!SUB_CLIENTS.includes(client) || !keyEq(c.req.param("key"), subKey()))
     return c.text("Not Found", 404);
   const body = buildSubscription(client, {
-    ip: getSetting("lan_ip", "127.0.0.1") || "127.0.0.1",
+    ip: subHost(c),
     port: PROXY_PORT,
     mode: c.req.query("mode") === "global" ? "global" : "rule",
     ads: c.req.query("ads") !== "0",
@@ -265,12 +283,13 @@ function validIPv4(s: string) {
   const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(String(s).trim());
   return !!m && m.slice(1).every((n) => +n <= 255);
 }
-app.get("/api/settings/lan-ip", (c) => c.json({ ip: getSetting("lan_ip", "127.0.0.1") || "127.0.0.1", proxyPort: PROXY_PORT }));
+app.get("/api/settings/lan-ip", (c) => c.json({ ip: getSetting("lan_ip", "127.0.0.1") || "127.0.0.1", auto: lanIpAuto(), proxyPort: PROXY_PORT }));
 app.post("/api/settings/lan-ip", async (c) => {
-  const { ip } = await c.req.json().catch(() => ({}));
-  if (!ip || !validIPv4(String(ip))) return c.json({ error: "IP 格式不正确" }, 400);
+  const { ip, auto } = await c.req.json().catch(() => ({}));
+  if (!ip || !validHost(String(ip))) return c.json({ error: "IP 格式不正确" }, 400);
   setSetting("lan_ip", String(ip).trim());
-  return c.json({ ok: true, ip: String(ip).trim(), proxyPort: PROXY_PORT });
+  setSetting("lan_ip_auto", auto === false ? "0" : "1");
+  return c.json({ ok: true, ip: String(ip).trim(), auto: auto !== false, proxyPort: PROXY_PORT });
 });
 
 // 订阅 key：查看（无则生成）/ 重置（旧地址立即失效），均需登录

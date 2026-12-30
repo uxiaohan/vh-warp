@@ -34,7 +34,7 @@ export const S = reactive({
   toasts:[], modal:null, theme:'auto',
   addOpen:false, addType:'zero', addBusy:false, pendingAuth:null,
   logs:[], lastLogId:0, logsLoaded:false, logLive:true,
-  cfg:{ip:'127.0.0.1',client:'clash',mode:'rule',ads:true}, subKey:'',
+  cfg:{ip:accessHost(),ipAuto:true,client:'clash',mode:'rule',ads:true}, subKey:'',
 })
 export const conn = computed(()=> S.busy ? 'connecting' : (S.status?.connected ? 'connected' : 'disconnected'))
 export const activeAccount = computed(()=> S.accounts.find(a=>a.active) || null)
@@ -398,16 +398,37 @@ export function validIPv4(s){
   const m=/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(String(s).trim())
   return !!m&&m.slice(1).every(n=>+n<=255&&String(+n)===n.replace(/^0+(?=\d)/,''))
 }
+export function validHost(s){
+  const v=String(s).trim()
+  return validIPv4(v)||(/^(?=.{1,253}$)[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?)+$/.test(v)&&!v.includes('..'))
+}
 let cfgIpSaveTimer=null
-export function setCfgIp(v){
-  if(!validIPv4(v))return
-  S.cfg.ip=v.trim()
+function saveCfgIp(){
   clearTimeout(cfgIpSaveTimer)
-  cfgIpSaveTimer=setTimeout(()=>{ api('/api/settings/lan-ip',{method:'POST',body:{ip:S.cfg.ip}}).catch(()=>{}) },600)
+  cfgIpSaveTimer=setTimeout(()=>{ api('/api/settings/lan-ip',{method:'POST',body:{ip:S.cfg.ip,auto:S.cfg.ipAuto}}).catch(()=>{}) },600)
+}
+export function setCfgIp(v){
+  if(!validHost(v))return
+  S.cfg.ip=v.trim(); S.cfg.ipAuto=(S.cfg.ip===accessHost())
+  saveCfgIp()
+}
+export function followAccessIp(){
+  S.cfg.ip=accessHost(); S.cfg.ipAuto=true; saveCfgIp()
 }
 export async function loadLanIp(){
   try{ const r=await api('/api/settings/lan-ip')
-    if(r&&validIPv4(r.ip||''))S.cfg.ip=r.ip }catch(e){}
+    if(r&&r.auto!==false){ S.cfg.ipAuto=true; S.cfg.ip=accessHost(); if(r.ip!==S.cfg.ip)saveCfgIp() }
+    else if(r&&validHost(r.ip||'')){ S.cfg.ipAuto=false; S.cfg.ip=r.ip }
+  }catch(e){}
+}
+export function importUrl(){
+  const url=subUrl(), name='Vh-Warp'
+  switch(S.cfg.client){
+    case 'singbox': return 'sing-box://import-remote-profile?url='+encodeURIComponent(url)+'#'+name
+    case 'shadowrocket': return 'shadowrocket://add/sub://'+btoa(url)+'?remark='+name
+    case 'surge': return 'surge:///install-config?url='+encodeURIComponent(url)
+    default: return 'clash://install-config?url='+encodeURIComponent(url)+'&name='+name
+  }
 }
 /* 订阅地址：key 即凭证，只在局域网内可达；节点名随出口动态更新 */
 export async function loadSubKey(){
@@ -424,4 +445,8 @@ export async function resetSubKey(){
   const r=await api('/api/settings/subscription/reset',{method:'POST',body:{}})
   if(r&&r.key)S.subKey=r.key
   return S.subKey
+}export function accessHost(){
+  const h=(typeof location!=='undefined'&&location.hostname)||''
+  return (!h||h==='localhost'||h==='::1')?'127.0.0.1':h
 }
+

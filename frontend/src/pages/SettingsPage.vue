@@ -3,12 +3,12 @@
       <div class="page-head">
         <p class="eyebrow">Settings</p>
         <h2>设置</h2>
-        <p>填局域网 IP 复制客户端订阅地址和终端代理命令，或修改管理员密码。</p>
+        <p>复制客户端订阅地址和终端代理命令，或修改管理员密码。局域网 IP 默认跟随当前访问地址。</p>
       </div>
 
       <div class="card panel cfg-panel">
         <div class="panel-head">
-          <div><h4>客户端订阅</h4><p>填这台机器的局域网 IP，复制订阅地址导入客户端即可自动分流；节点名随 WARP 出口动态更新，刷新订阅自动同步</p></div>
+          <div><h4>客户端订阅</h4><p>一键导入或复制订阅地址到客户端即可自动分流；节点名随 WARP 出口动态更新，刷新订阅自动同步</p></div>
           <span class="pill mono">{{ S.cfg.ip }}:{{ S.proxyPort }}</span>
         </div>
         <div class="cfg-controls">
@@ -19,7 +19,8 @@
                 <input class="input" id="cfg-ip" :value="ipInput" @input="onIp" placeholder="例如 192.168.1.10" inputmode="decimal" autocomplete="off" spellcheck="false">
                 <span class="port-auto">代理端口 <b>{{ S.proxyPort }}</b><span class="badge free">自动识别</span></span>
               </div>
-              <span class="hint">只填这台机器的一个局域网 IP；代理端口由程序自动识别，不用填。</span>
+              <span class="hint">默认跟随当前访问地址（{{ accessHost() }}），手动修改后固定；代理端口由程序自动识别，不用填。
+                <a v-if="!S.cfg.ipAuto" href="#" @click.prevent="followAccessIp">恢复跟随</a></span>
             </div>
 
             <div class="field">
@@ -52,11 +53,15 @@
           <div class="field">
             <label>订阅地址</label>
             <input class="input mono" :value="S.subKey?subUrl():'正在生成…'" readonly autocomplete="off" spellcheck="false" @click="$event.target.select()">
-            <span class="hint">订阅只在局域网内可达：订阅通，局域网就通。重置 key 后旧地址立即失效，客户端需重新导入。</span>
+            <span class="hint">{{ S.cfg.ip==='127.0.0.1'?'当前是本机地址，一键导入只对本机软件有效；手机导入请用局域网 IP 打开本页。':'订阅只在局域网内可达：订阅通，局域网就通。' }}重置 key 后旧地址立即失效，客户端需重新导入。</span>
           </div>
 
           <div class="cfg-actions">
-            <button type="button" class="btn btn-primary" @click="copySub">
+            <button type="button" class="btn btn-primary" @click="importSub">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m0 0 4-4m-4 4-4-4"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>
+              一键导入 {{ CFG_META[S.cfg.client].name }}
+            </button>
+            <button type="button" class="btn btn-ghost" @click="copySub">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="12" height="12" rx="2.5"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
               复制订阅地址
             </button>
@@ -74,7 +79,7 @@
         <div class="term-cmds">
           <div class="term-head-row">
             <h5>终端代理命令</h5>
-            <p>不用装客户端，复制粘贴到终端回车即可走 Vh-Warp；只对当前窗口生效，关掉自动失效。地址按上方填的局域网 IP 和自动识别的代理端口实时拼接。</p>
+            <p>不用装客户端，复制粘贴到终端回车即可走 Vh-Warp；只对当前窗口生效，关掉自动失效。地址按上方局域网 IP 和自动识别的代理端口实时拼接。</p>
           </div>
 
           <div class="term-controls">
@@ -152,7 +157,7 @@
 <script setup>
 import { ref, computed, watch } from 'vue'
 import Segmented from '../components/Segmented.vue'
-import { S, IC, CFG_META, subUrl, resetSubKey, validIPv4, setCfgIp, copyRaw, toast, api, btnLoading, confirmModal, showAuth } from '../store.js'
+import { S, IC, CFG_META, subUrl, importUrl, resetSubKey, validHost, setCfgIp, accessHost, followAccessIp, copyRaw, toast, api, btnLoading, confirmModal, showAuth } from '../store.js'
 
 const clients=[
   {id:'clash',name:'Clash Meta',badge:'推荐',desc:'MetaCubeX meta-rules-dat 规则集（.mrs）：国内直连、国外代理、广告拦截，YAML 订阅。'},
@@ -164,9 +169,15 @@ const ipInput=ref(S.cfg.ip)
 watch(()=>S.cfg.ip,v=>{ if(document.activeElement?.id!=='cfg-ip')ipInput.value=v })
 function onIp(e){ ipInput.value=e.target.value; setCfgIp(e.target.value.trim()) }
 function cfgGuard(){
-  if(validIPv4(ipInput.value.trim())){ setCfgIp(ipInput.value.trim()); return true }
-  toast('先填对局域网 IP','例如 192.168.1.10，再复制订阅地址','error')
+  if(validHost(ipInput.value.trim())){ setCfgIp(ipInput.value.trim()); return true }
+  toast('先填对局域网 IP','例如 192.168.1.10','error')
   document.querySelector('#cfg-ip')?.focus(); return false
+}
+function importSub(){
+  if(!cfgGuard())return
+  if(!S.subKey){toast('订阅 key 生成中','稍等一秒再导入','error');return}
+  toast('正在唤起 '+CFG_META[S.cfg.client].name,'未安装或没反应时，复制订阅地址手动导入','info')
+  window.location.href=importUrl()
 }
 function copySub(){
   if(!cfgGuard())return
