@@ -3,7 +3,66 @@
 // 容器内 DNS 由 WARP 隧道接管（Traffic and DNS），不本地直连解析。
 // 背压：write 部分写入时排队，drain 时续写，队列超 256KB 暂停读源端。
 
-import { log } from "./db";
+import { log, addTrafficBytes, addClientTrafficBytes, clientTraffic24h, getDeviceAliases } from "./db";
+import { reverse } from "node:dns/promises";
+
+// ---------- 连接登记与流量计数（统一口径：代理转发字节） ----------
+// 连接数/IP/在线时长来自 TCP 连接建立与断开；流量在转发入口按数据块长度累加，
+// 按时间桶与按设备桶同源同桶，两边总和逐字节一致。
+interface ClientEntry { count: number; since: number; lastSeen: number; ptrName: string }
+const clients = new Map<string, ClientEntry>();
+let totalConns = 0;
+let cumDown = 0, cumUp = 0; // 进程累计，供实时速率差分
+const pending = new Map<string, { down: number; up: number }>(); // 未落库增量
+let pendingTotalDown = 0, pendingTotalUp = 0;
+const ONLINE_GRACE_MS = 60_000; // 全部断开后 60 秒内重连，在线时长不清零
+
+function ptrLookup(ip: string, entry: ClientEntry) {
+  // 反向 DNS 查设备名：路由器 DNS 有记录才查得到，查不到保持空（显示 IP）
+  Promise.race([reverse(ip), new Promise<never>((_, rej) => setTimeout(rej, 1500))])
+    .then(names => { const n = (names[0] || "").replace(/\.$/, ""); if (n && n !== ip) entry.ptrName = n; })
+    .catch(() => {});
+}
+function clientOpen(ip: string) {
+  totalConns++;
+  let e = clients.get(ip);
+  if (!e) { e = { count: 0, since: Date.now(), lastSeen: Date.now(), ptrName: "" }; clients.set(ip, e); ptrLookup(ip, e); }
+  if (e.count === 0 && Date.now() - e.lastSeen > ONLINE_GRACE_MS) e.since = Date.now();
+  e.count++; e.lastSeen = Date.now();
+}
+function clientClose(ip: string) {
+  totalConns = Math.max(0, totalConns - 1);
+  const e = clients.get(ip); if (e) { e.count = Math.max(0, e.count - 1); e.lastSeen = Date.now(); }
+}
+function countBytes(ip: string, down: number, up: number) {
+  cumDown += down; cumUp += up;
+  pendingTotalDown += down; pendingTotalUp += up;
+  const p = pending.get(ip) || { down: 0, up: 0 };
+  p.down += down; p.up += up; pending.set(ip, p);
+}
+// 增量 10 秒落一次库；状态接口把未落库部分一并计入，数字始终对得上
+export function flushProxyTraffic(now = Date.now()) {
+  if (pendingTotalDown > 0 || pendingTotalUp > 0) addTrafficBytes(pendingTotalDown, pendingTotalUp, now);
+  for (const [ip, p] of pending) addClientTrafficBytes(ip, p.down, p.up, now);
+  pending.clear(); pendingTotalDown = 0; pendingTotalUp = 0;
+  for (const [ip, e] of clients)
+    if (e.count === 0 && now - e.lastSeen > ONLINE_GRACE_MS) clients.delete(ip);
+}
+setInterval(() => { try { flushProxyTraffic(); } catch {} }, 10_000);
+export function proxyCounters() { return { cumDown, cumUp, pendingDown: pendingTotalDown, pendingUp: pendingTotalUp }; }
+export function connectionsSnapshot() {
+  const traffic = clientTraffic24h();
+  const aliases = getDeviceAliases();
+  const ips = new Set<string>([...clients.keys(), ...traffic.keys(), ...pending.keys()]);
+  const list = [...ips].map(ip => {
+    const e = clients.get(ip); const t = traffic.get(ip) || { down: 0, up: 0 };
+    const p = pending.get(ip) || { down: 0, up: 0 };
+    return { ip, name: aliases.get(ip) || e?.ptrName || "", alias: aliases.get(ip) || "",
+      count: e?.count || 0, since: e?.since || Date.now(),
+      down: t.down + p.down, up: t.up + p.up };
+  }).filter(c => c.count > 0 || c.down + c.up > 0);
+  return { total: totalConns, clients: list };
+}
 const HIGH_WATER = 256 * 1024;
 
 interface Pipe {
@@ -45,10 +104,12 @@ function flushPipe(pipe: Pipe, dest: any, source: any) {
 }
 
 interface ConnState {
+  ip: string;
   stage: "detect" | "socks_greet" | "socks_req" | "http" | "relay";
   buf: Buffer;
   upstream: any | null;
   pending: Buffer[];
+  closed?: boolean;
   toUp: Pipe;    // client -> upstream
   toClient: Pipe; // upstream -> client
 }
@@ -59,7 +120,7 @@ async function connectUpstream(host: string, port: number, client: any, state: C
       hostname: host,
       port,
       socket: {
-        data(_s, data) { pipeWrite(state.toClient, client, _s, Buffer.from(data)); },
+        data(_s, data) { countBytes(state.ip, data.length, 0); pipeWrite(state.toClient, client, _s, Buffer.from(data)); },
         drain(_s) { flushPipe(state.toUp, _s, client); },
         close() { try { client.end(); } catch {} },
         error() { try { client.end(); } catch {} },
@@ -105,7 +166,7 @@ function handleSocksReq(client: any, state: ConnState): boolean {
     client.write(Buffer.from([5, 7, 0, 1, 0, 0, 0, 0, 0, 0]));
     client.end(); return true;
   }
-  if (state.buf.length) state.pending.push(state.buf);
+  if (state.buf.length) { countBytes(state.ip, 0, state.buf.length); state.pending.push(state.buf); }
   state.buf = Buffer.alloc(0);
   connectUpstream(host, port, client, state, (ok) => {
     client.write(Buffer.from([5, ok ? 0 : 5, 0, 1, 0, 0, 0, 0, 0, 0]));
@@ -130,7 +191,7 @@ function handleHttp(client: any, state: ConnState): boolean {
   const colon = hostport.lastIndexOf(":");
   const host = hostport.slice(0, colon).replace(/^\[|\]$/g, "");
   const port = parseInt(hostport.slice(colon + 1)) || 443;
-  if (rest.length) state.pending.push(rest);
+  if (rest.length) { countBytes(state.ip, 0, rest.length); state.pending.push(rest); }
   state.buf = Buffer.alloc(0);
   connectUpstream(host, port, client, state, (ok) => {
     client.write(ok ? "HTTP/1.1 200 Connection Established\r\n\r\n"
@@ -145,14 +206,17 @@ export function startProxy(port: number) {
     port,
     socket: {
       open(socket) {
+        const ip = socket.remoteAddress || "";
+        clientOpen(ip);
         socket.data = {
-          stage: "detect", buf: Buffer.alloc(0), upstream: null, pending: [],
+          ip, stage: "detect", buf: Buffer.alloc(0), upstream: null, pending: [],
           toUp: newPipe(), toClient: newPipe(),
         };
       },
       data(socket, data) {
         const state = socket.data;
         if (state.stage === "relay") {
+          countBytes(state.ip, 0, data.length);
           if (state.upstream) pipeWrite(state.toUp, state.upstream, socket, Buffer.from(data));
           else state.pending.push(Buffer.from(data));
           return;
@@ -179,9 +243,11 @@ export function startProxy(port: number) {
         if (state?.upstream) flushPipe(state.toClient, socket, state.upstream);
       },
       close(socket) {
+        if (socket.data && !socket.data.closed) { socket.data.closed = true; clientClose(socket.data.ip); }
         try { socket.data?.upstream?.end(); } catch {}
       },
       error(socket) {
+        if (socket.data && !socket.data.closed) { socket.data.closed = true; clientClose(socket.data.ip); }
         try { socket.data?.upstream?.end(); } catch {}
       },
     },

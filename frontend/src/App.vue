@@ -75,7 +75,26 @@
     </div>
     <h3 id="modal-title">{{ S.modal.title }}</h3>
     <p>{{ S.modal.desc }}</p>
-    <div class="m-actions">
+    <div v-if="S.modal.kind==='connections'">
+      <input class="conn-search" v-model="connQuery" type="search" placeholder="搜索设备名或 IP" aria-label="搜索设备">
+      <div class="conn-modal-list">
+        <div v-for="(c,i) in filteredClients" :key="c.ip" class="conn-row" :style="{animationDelay:(Math.min(i,14)*22)+'ms'}">
+          <i class="conn-dot"></i>
+          <span class="conn-id"><b>{{ c.name||c.ip }}</b><small v-if="c.name" class="mono">{{ c.ip }}</small></span>
+          <template v-if="aliasEditIp===c.ip">
+            <input class="alias-input" v-model="aliasDraft" maxlength="40" placeholder="设备备注名" aria-label="设备备注名"
+              @keyup.enter="saveAlias(c)" @keyup.esc="aliasEditIp=''">
+            <button type="button" class="alias-btn" @click="saveAlias(c)">保存</button>
+          </template>
+          <template v-else>
+            <span class="conn-meta">{{ c.count }} 条 · 在线 {{ fmtOnline(c.since,S.now) }}</span>
+            <button type="button" class="alias-btn" @click="startAlias(c)">{{ c.alias?'改名':'备注' }}</button>
+          </template>
+        </div>
+        <div v-if="!filteredClients.length" class="conn-empty">没有匹配的设备</div>
+      </div>
+    </div>
+    <div class="m-actions" v-if="S.modal.kind!=='connections'">
       <button class="btn" :class="S.modal.danger?'btn-danger':'btn-primary'" ref="modalOk" @click="modalConfirm">{{ S.modal.okText||'确认' }}</button>
     </div>
   </div>
@@ -96,7 +115,7 @@ import StatusPage from './pages/StatusPage.vue'
 import AccountsPage from './pages/AccountsPage.vue'
 import LogsPage from './pages/LogsPage.vue'
 import SettingsPage from './pages/SettingsPage.vue'
-import { S, IC, conn, goPage, logout, toggleTheme, effectiveDark, closeModal, initAuth } from './store.js'
+import { S, IC, conn, goPage, logout, toggleTheme, effectiveDark, closeModal, initAuth, fmtOnline, api, toast, refreshStatus } from './store.js'
 
 const dark=computed(()=>{ void S.theme; return effectiveDark() })
 const fail=computed(()=>S.status?.failStreak||0)
@@ -104,6 +123,19 @@ const topCls=computed(()=>conn.value==='connected'?(fail.value>0?'pill warn':'pi
   :conn.value==='connecting'?'pill warn':'pill bad')
 const topText=computed(()=>conn.value==='connected'?(fail.value>0?('探活失败 '+fail.value+' / 3'):'已连接')
   :conn.value==='connecting'?'连接中':'未连接')
+const connQuery=ref('')
+const filteredClients=computed(()=>{
+  const list=(S.status?.connections?.clients||[]).filter(c=>c.count>0).sort((a,b)=>b.count-a.count)
+  const q=connQuery.value.trim().toLowerCase()
+  return q?list.filter(c=>(c.name||'').toLowerCase().includes(q)||c.ip.includes(q)):list
+})
+const aliasEditIp=ref(''), aliasDraft=ref('')
+function startAlias(c){ aliasEditIp.value=c.ip; aliasDraft.value=c.alias||'' }
+async function saveAlias(c){
+  try{ await api('/api/devices/alias',{method:'POST',body:{ip:c.ip,name:aliasDraft.value.trim()}})
+    aliasEditIp.value=''; toast(aliasDraft.value.trim()?'备注已保存':'备注已清除','','info'); refreshStatus().catch(()=>{}) }
+  catch(e){ toast('备注保存失败',e.message,'error') }
+}
 const modalOk=ref(null)
 watch(()=>S.modal,m=>{ if(m)nextTick(()=>setTimeout(()=>modalOk.value?.focus(),120)) })
 function modalConfirm(){ const cb=S.modal?.onOk; closeModal(); if(cb)cb() }

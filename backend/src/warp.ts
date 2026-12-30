@@ -1,7 +1,8 @@
-import { log, listAccounts, getAccount, getSetting, setSetting, recordProbeBucket, probeDots24h, addTrafficBytes, trafficTotals24h, recordReconnect, reconnectStats24h, type Account } from "./db";
+import { log, listAccounts, getAccount, getSetting, setSetting, recordProbeBucket, probeDots24h, trafficHourly24h, recordReconnect, reconnectStats24h, type Account } from "./db";
 import { decryptSecret } from "./crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { lookup } from "node:dns/promises";
+import { proxyCounters } from "./proxy";
 
 // 官方 cloudflare-mesh 包二进制在 /bin（非 /usr/bin），且 debian slim 无 which 命令，
 // 必须用绝对路径探测，禁止用 which 判断（实机误报根因）。
@@ -27,7 +28,7 @@ export interface WarpState {
   gateway: string; // trace gateway: on/off
   connectedSince: number | null; // 隧道建立时间戳，运行时长由此算
   autoRecoveries: number; // 调度自动恢复次数
-  traffic: { downBps: number; upBps: number; totalDown24h: number; totalUp24h: number } | null; // /proc/net/dev 采样速率 + 近24h总量，拿不到为 null
+  traffic: { downBps: number; upBps: number; totalDown24h: number; totalUp24h: number; hourly: { at: number; down: number; up: number }[] } | null; // 代理转发计数：速率/总量/每小时同源，与按设备合计逐字节一致
   manualDisconnected: boolean; // 管理员手动断开：调度暂停探活/重连，探活点记无状态
   failStreak: number;
   allFailed: boolean;
@@ -616,54 +617,29 @@ export async function teamCheck(acc: Account): Promise<{ ok: boolean; checkedAt:
   return { ok: items.every(i => i.ok !== false), checkedAt: new Date().toISOString(), items };
 }
 
-// ---------- 实时流量：/proc/net/dev 两次采样算速率 ----------
-// 有 WARP 虚拟网卡时只算它（否则与物理网卡重复计数）；没有则汇总非 lo 网卡。
-function readNetDev(): { rx: number; tx: number } | null {
-  try {
-    const text = readFileSync("/proc/net/dev", "utf8");
-    const ifaces: { name: string; rx: number; tx: number }[] = [];
-    for (const line of text.split("\n").slice(2)) {
-      const m = line.match(/^\s*([^:]+):\s*(.*)$/);
-      if (!m) continue;
-      const nums = m[2].trim().split(/\s+/).map(Number);
-      if (nums.length < 9 || nums.some(isNaN)) continue;
-      ifaces.push({ name: m[1].trim(), rx: nums[0], tx: nums[8] });
-    }
-    if (!ifaces.length) return null;
-    const warp = ifaces.filter(i => /warp|cloudflare/i.test(i.name));
-    const pick = warp.length ? warp : ifaces.filter(i => i.name !== "lo");
-    if (!pick.length) return null;
-    return { rx: pick.reduce((a, i) => a + i.rx, 0), tx: pick.reduce((a, i) => a + i.tx, 0) };
-  } catch { return null; }
-}
-let lastNetSample: { t: number; rx: number; tx: number } | null = null;
-// 增量先攒内存，30 秒落一次库（10 分钟桶），状态接口把未落库部分一并计入总量
-let pendingDown = 0, pendingUp = 0, lastTrafficFlush = 0;
-function flushTraffic(now: number) {
-  if (pendingDown > 0 || pendingUp > 0) addTrafficBytes(pendingDown, pendingUp, now);
-  pendingDown = 0; pendingUp = 0; lastTrafficFlush = now;
-}
+// ---------- 实时流量：代理转发计数（统一口径） ----------
+// 速率由代理累计字节差分；总量与每小时柱来自同一批 10 分钟桶 + 未落库增量，
+// 与按设备用量同源同桶，三者总和逐字节一致。不含探活/DNS/隧道封装开销。
+let lastProxySample: { t: number; down: number; up: number } | null = null;
 export function sampleTraffic() {
-  const cur = readNetDev();
-  if (!cur) { state.traffic = null; lastNetSample = null; return; }
   const now = Date.now();
-  if (lastNetSample && now > lastNetSample.t) {
-    const dt = (now - lastNetSample.t) / 1000;
-    const dDown = cur.rx - lastNetSample.rx;
-    const dUp = cur.tx - lastNetSample.tx;
-    // 计数器回绕/网卡重建时会出现负数，丢弃这一拍
-    if (dDown >= 0 && dUp >= 0) {
-      pendingDown += dDown; pendingUp += dUp;
-      if (now - lastTrafficFlush >= 30_000) flushTraffic(now);
-      const totals = trafficTotals24h(now);
-      state.traffic = {
-        downBps: Math.round(dDown / dt), upBps: Math.round(dUp / dt),
-        totalDown24h: totals.down + Math.round(pendingDown),
-        totalUp24h: totals.up + Math.round(pendingUp),
-      };
-    } else state.traffic = null;
+  const c = proxyCounters();
+  let downBps = 0, upBps = 0;
+  if (lastProxySample && now > lastProxySample.t) {
+    const dt = (now - lastProxySample.t) / 1000;
+    downBps = Math.max(0, Math.round((c.cumDown - lastProxySample.down) / dt));
+    upBps = Math.max(0, Math.round((c.cumUp - lastProxySample.up) / dt));
   }
-  lastNetSample = { t: now, rx: cur.rx, tx: cur.tx };
+  lastProxySample = { t: now, down: c.cumDown, up: c.cumUp };
+  const hourly = trafficHourly24h(now);
+  // 当前小时柱并入未落库增量，与按设备（含 pending）对齐
+  hourly[23] = { ...hourly[23], down: hourly[23].down + c.pendingDown, up: hourly[23].up + c.pendingUp };
+  state.traffic = {
+    downBps, upBps,
+    totalDown24h: hourly.reduce((a, h) => a + h.down, 0),
+    totalUp24h: hourly.reduce((a, h) => a + h.up, 0),
+    hourly,
+  };
 }
 let trafficTimer: any = null;
 export function startTrafficSampler() {

@@ -39,6 +39,18 @@ CREATE TABLE IF NOT EXISTS traffic_buckets (
   down_bytes REAL NOT NULL DEFAULT 0,
   up_bytes REAL NOT NULL DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS traffic_client_buckets (
+  bucket_start INTEGER NOT NULL,
+  ip TEXT NOT NULL,
+  down_bytes REAL NOT NULL DEFAULT 0,
+  up_bytes REAL NOT NULL DEFAULT 0,
+  PRIMARY KEY(bucket_start, ip)
+);
+CREATE TABLE IF NOT EXISTS device_aliases (
+  ip TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  updated_at INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS reconnect_events (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   at INTEGER NOT NULL
@@ -49,6 +61,7 @@ try {
   const cutoff = Date.now() - 48 * 3600 * 1000;
   db.query("DELETE FROM probe_buckets WHERE bucket_start < ?").run(cutoff);
   db.query("DELETE FROM traffic_buckets WHERE bucket_start < ?").run(cutoff);
+  db.query("DELETE FROM traffic_client_buckets WHERE bucket_start < ?").run(cutoff);
   db.query("DELETE FROM reconnect_events WHERE at < ?").run(cutoff);
 } catch {}
 
@@ -88,10 +101,44 @@ export function addTrafficBytes(down: number, up: number, t = Date.now()) {
     ON CONFLICT(bucket_start) DO UPDATE SET down_bytes=down_bytes+excluded.down_bytes, up_bytes=up_bytes+excluded.up_bytes`)
     .run(bucketStart(t), Math.max(0, down), Math.max(0, up));
 }
-export function trafficTotals24h(now = Date.now()) {
-  const r = db.query("SELECT COALESCE(SUM(down_bytes),0) AS d, COALESCE(SUM(up_bytes),0) AS u FROM traffic_buckets WHERE bucket_start>?")
-    .get(now - 24 * 3600 * 1000) as any;
-  return { down: Math.round(r.d), up: Math.round(r.u) };
+// 按设备流量桶：与 traffic_buckets 同一 10 分钟桶、同一数据源（代理转发计数），
+// 两边总和逐字节一致。ip 为来源 IP。
+export function addClientTrafficBytes(ip: string, down: number, up: number, t = Date.now()) {
+  if (!ip || (!(down > 0) && !(up > 0))) return;
+  db.query(`INSERT INTO traffic_client_buckets(bucket_start,ip,down_bytes,up_bytes) VALUES(?,?,?,?)
+    ON CONFLICT(bucket_start,ip) DO UPDATE SET down_bytes=down_bytes+excluded.down_bytes, up_bytes=up_bytes+excluded.up_bytes`)
+    .run(bucketStart(t), ip, Math.max(0, down), Math.max(0, up));
+}
+// 近 24 小时按整点小时聚合（24 根柱，最后一根为当前小时）
+export function trafficHourly24h(now = Date.now()) {
+  const hourMs = 3600 * 1000;
+  const lastHour = Math.floor(now / hourMs) * hourMs;
+  const firstHour = lastHour - 23 * hourMs;
+  const rows = db.query(`SELECT CAST(bucket_start/${hourMs} AS INTEGER)*${hourMs} AS h,
+      COALESCE(SUM(down_bytes),0) AS d, COALESCE(SUM(up_bytes),0) AS u
+    FROM traffic_buckets WHERE bucket_start>=? GROUP BY h`).all(firstHour) as any[];
+  const map = new Map(rows.map(r => [r.h, r]));
+  return Array.from({ length: 24 }, (_, i) => {
+    const at = firstHour + i * hourMs; const r = map.get(at);
+    return { at, down: Math.round(r?.d || 0), up: Math.round(r?.u || 0) };
+  });
+}
+// 近 24 小时每台设备用量（与小时柱同一窗口起点）
+export function clientTraffic24h(now = Date.now()) {
+  const hourMs = 3600 * 1000;
+  const firstHour = Math.floor(now / hourMs) * hourMs - 23 * hourMs;
+  const rows = db.query(`SELECT ip, COALESCE(SUM(down_bytes),0) AS d, COALESCE(SUM(up_bytes),0) AS u
+    FROM traffic_client_buckets WHERE bucket_start>=? GROUP BY ip`).all(firstHour) as any[];
+  return new Map(rows.map(r => [r.ip, { down: Math.round(r.d), up: Math.round(r.u) }]));
+}
+export function getDeviceAliases(): Map<string, string> {
+  const rows = db.query("SELECT ip,name FROM device_aliases").all() as any[];
+  return new Map(rows.map(r => [r.ip, r.name]));
+}
+export function setDeviceAlias(ip: string, name: string) {
+  if (!name) { db.query("DELETE FROM device_aliases WHERE ip=?").run(ip); return; }
+  db.query(`INSERT INTO device_aliases(ip,name,updated_at) VALUES(?,?,?)
+    ON CONFLICT(ip) DO UPDATE SET name=excluded.name, updated_at=excluded.updated_at`).run(ip, name, Date.now());
 }
 export function recordReconnect(t = Date.now()) {
   db.query("INSERT INTO reconnect_events(at) VALUES(?)").run(t);

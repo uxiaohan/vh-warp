@@ -171,6 +171,13 @@ export function exitText(){
   return l.coloCity?l.country+'·'+l.coloCity+'（'+l.colo+' 机房）':l.country+'（'+l.colo+' 机房）'
 }
 export const fmtHMS=d=>{const p=n=>(n<10?'0':'')+n;return p(d.getHours())+':'+p(d.getMinutes())+':'+p(d.getSeconds())}
+export function fmtOnline(since,now=Date.now()){
+  const sec=Math.max(0,Math.floor((now-since)/1000))
+  if(sec<60)return sec+'s'
+  const m=Math.floor(sec/60); if(m<60)return m+'m'
+  const h=Math.floor(m/60); if(h<24)return h+'h '+String(m%60).padStart(2,'0')+'m'
+  return Math.floor(h/24)+'d '+String(h%24).padStart(2,'0')+'h'
+}
 export const fmtHM=d=>{const p=n=>(n<10?'0':'')+n;return p(d.getHours())+':'+p(d.getMinutes())}
 export function probeDots(){ return S.status?.probeDots||[] }
 export function dotLabel(dot){

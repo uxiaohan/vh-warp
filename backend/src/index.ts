@@ -1,12 +1,12 @@
 import { Hono } from "hono";
 import { getCookie, setCookie, deleteCookie } from "hono/cookie";
 import { serveStatic } from "hono/bun";
-import { db, getSetting, setSetting, log, getLogs, clearLogs, listAccounts, getAccount } from "./db";
+import { db, getSetting, setSetting, log, getLogs, clearLogs, listAccounts, getAccount, setDeviceAlias } from "./db";
 import { encryptSecret } from "./crypto";
-import { startProxy } from "./proxy";
+import { startProxy, connectionsSnapshot } from "./proxy";
 import { buildExitLocation } from "./exit-location";
 import { buildSubscription, SUB_CLIENTS, SUB_CONTENT_TYPE, SUB_FILENAME, type SubClient } from "./subscription";
-import { state, ensureSvc, checkResolvConf, connectWarp, disconnectWarp, restartWarp, switchAccount, startScheduler, probe, submitRegistrationToken, activateAccount, teamCheck, startTrafficSampler, warpSvcPid, probeStats, probeDots, reconnectStats } from "./warp";
+import { state, ensureSvc, checkResolvConf, connectWarp, disconnectWarp, restartWarp, switchAccount, startScheduler, probe, submitRegistrationToken, activateAccount, teamCheck, startTrafficSampler, sampleTraffic, warpSvcPid, probeStats, probeDots, reconnectStats } from "./warp";
 
 function parsePort(name: string, fallback: number): number {
   const raw = process.env[name];
@@ -149,6 +149,7 @@ app.post("/api/auth/change-password", async (c) => {
 
 // ---------- 状态 ----------
 app.get("/api/status", async (c) => {
+  sampleTraffic(); // 状态请求时现算，保证总量/小时柱与按设备同一时刻对齐
   const acc = state.currentAccountId ? getAccount(state.currentAccountId) : null;
   return c.json({
     available: state.available, connected: state.connected, warpOn: state.warpOn, warpValue: state.warpValue,
@@ -165,7 +166,8 @@ app.get("/api/status", async (c) => {
     failStreak: state.failStreak, failThreshold: 3,
     manualDisconnected: state.manualDisconnected,
     probeDots: probeDots(),
-    traffic: state.traffic, // { downBps, upBps } | null（拿不到显示 —）
+    traffic: state.traffic, // 代理计数口径：速率/总量/每小时，与按设备合计一致
+    connections: connectionsSnapshot(), // 当前连接：总数 + 按来源 IP 聚合（条数/在线起/24h用量/设备名）
     warpSvcPid: await warpSvcPid(),
     arch: `${process.platform}/${process.arch}`, platform: process.platform, cpuArch: process.arch,
     lastProbeAt: state.lastProbeAt, lastProbeOk: state.lastProbeOk,
@@ -176,6 +178,14 @@ app.get("/api/status", async (c) => {
     probeMs: state.probeMs, pendingAccountId: state.pendingAccountId,
     webPort: WEB_PORT, proxyPort: PROXY_PORT,
   });
+});
+// 设备备注名：空名清除备注（回落反向 DNS 名或 IP）
+app.post("/api/devices/alias", async (c) => {
+  const { ip, name } = await c.req.json().catch(() => ({}));
+  if (!ip || typeof ip !== "string" || ip.length > 64) return c.json({ error: "IP 不合法" }, 400);
+  const clean = String(name || "").trim().slice(0, 40);
+  setDeviceAlias(ip, clean);
+  return c.json({ ok: true, ip, name: clean });
 });
 app.post("/api/status/probe", async (c) => c.json({ ok: await probe(), exitIp: state.exitIp, warpOn: state.warpOn, warpValue: state.warpValue }));
 

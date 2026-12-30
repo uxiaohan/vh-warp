@@ -363,7 +363,7 @@ svg{display:block;flex:none}
 .sim-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:20px;padding-top:16px;border-top:1px dashed var(--line)}
 .sim-row span{font-size:12px;color:var(--ink3)}
 .stat-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:14px;margin-top:14px}
-.stat{padding:20px;cursor:pointer;text-align:left;width:100%}
+.stat{padding:16px 20px;cursor:pointer;text-align:left;width:100%}
 .stat .s-top{display:flex;align-items:center;justify-content:space-between;color:var(--ink3)}
 .stat .s-top svg{width:16px;height:16px;transition:transform .3s var(--spring),color .2s}
 .stat:hover .s-top svg{transform:scale(1.15);color:var(--ink)}
@@ -789,3 +789,71 @@ a.foot-tag:hover .ext{transform:translate(1px,-1px);color:var(--ink)}
   .term-head .log-count{display:none}
   .stat .s-sub{font-size:12px}
 }
+
+/* 当前连接卡 + 流量图：全部交互带毫秒级过渡，沿用全局 --ease/--spring */
+.conn-unit{font-size:14px;color:var(--ink3);font-weight:550}
+.conn-card{transition:transform .22s var(--spring),box-shadow .22s var(--ease),border-color .22s var(--ease)}
+.conn-card:hover{transform:translateY(-2px)}
+.conn-card:active{transform:translateY(0) scale(.985);transition-duration:.09s}
+.conn-row{display:flex;align-items:center;gap:8px;font-size:12.5px;animation:rowIn .34s var(--ease) both}
+.conn-dot{width:7px;height:7px;border-radius:50%;background:var(--ok,#22c55e);flex:none}
+.conn-meta{margin-left:auto;color:var(--ink3);font-variant-numeric:tabular-nums;white-space:nowrap}
+.conn-empty{font-size:12.5px;color:var(--ink3);animation:rowIn .3s var(--ease) both}
+.conn-modal-list{display:flex;flex-direction:column;gap:4px;margin-top:10px;max-height:min(50dvh,380px);overflow-y:auto;overscroll-behavior:contain;scroll-behavior:smooth}
+.conn-modal-list .conn-row{padding:9px 10px;border-radius:12px;transition:background-color .18s var(--ease)}
+.conn-modal-list .conn-row:hover{background:var(--card2)}
+.conn-search{width:100%;margin-top:16px;padding:10px 14px;border:1px solid var(--line);border-radius:12px;background:var(--card2);color:var(--ink);font-size:14px;outline:none;transition:border-color .18s var(--ease),box-shadow .18s var(--ease),background-color .18s var(--ease)}
+.conn-search:focus{border-color:var(--ink3);box-shadow:0 0 0 3px color-mix(in srgb,var(--ink) 10%,transparent)}
+.conn-id{display:flex;flex-direction:column;min-width:0}
+.conn-id b{font-size:13.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.conn-id small{font-size:11.5px;color:var(--ink3)}
+.chart-seg{position:relative;display:grid;grid-template-columns:1fr 1fr;background:var(--surface2,#f0f0ee);border:1px solid var(--line);border-radius:999px;padding:3px;flex:none}
+.seg-thumb{position:absolute;top:3px;left:3px;width:calc(50% - 3px);height:calc(100% - 6px);border-radius:999px;background:var(--btn,#111);transition:transform .32s var(--spring)}
+.chart-seg button{position:relative;z-index:1;border:0;background:transparent;padding:5px 14px;border-radius:999px;font-size:12.5px;cursor:pointer;color:var(--ink3);transition:color .22s var(--ease)}
+.chart-seg button.on{color:var(--btn-ink,#fff);font-weight:600}
+.chart-seg button:active{transform:scale(.96)}
+.rate-compact{display:flex;gap:22px;flex-wrap:wrap;margin-top:6px}
+.rc-name{font-size:12.5px;color:var(--ink3)}
+.rc-val{font-size:19px;font-weight:650;letter-spacing:-.02em;font-variant-numeric:tabular-nums}
+.rc-val small{font-size:12px;color:var(--ink3)}
+.chart-legend{display:flex;gap:16px;font-size:12.5px;color:var(--ink3);margin:12px 0 2px}
+.chart-legend i{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:6px}
+.lg-down{background:#111}.lg-up{background:#c9c9c4}
+.chart-peak{margin-left:auto;transition:opacity .2s var(--ease)}
+.chart-wrap{position:relative;margin-top:6px}
+.traffic-chart{width:100%;height:auto;display:block}
+.chart-grid{stroke:var(--line);stroke-dasharray:3 4}
+.bar-g{transform-box:fill-box;transform-origin:50% 100%;animation:barGrow .55s var(--ease) both}
+.bar-down{fill:#111;transition:opacity .18s var(--ease)}
+.bar-up{fill:#c9c9c4;transition:opacity .18s var(--ease)}
+.chart-tip{position:absolute;top:6px;pointer-events:none;background:var(--btn,#111);color:var(--btn-ink,#fff);font-size:12px;line-height:1.55;padding:8px 11px;border-radius:10px;opacity:0;transform:translateY(4px) scale(.97);transition:opacity .16s var(--ease),transform .2s var(--spring),left .18s var(--ease);white-space:nowrap;z-index:5;font-variant-numeric:tabular-nums}
+.chart-tip.show{opacity:1;transform:none}
+.chart-axis{display:flex;justify-content:space-between;font-size:11px;color:var(--ink3);margin-top:6px;font-variant-numeric:tabular-nums}
+.dim-body{aspect-ratio:720/270;min-height:0;overflow:hidden}
+.device-traffic{display:flex;flex-direction:column;gap:2px;margin-top:6px;height:calc(100% - 6px);overflow-y:auto;overscroll-behavior:contain;scroll-behavior:smooth}
+.dt-row{display:flex;align-items:center;gap:12px;padding:6px 8px;border-radius:10px;animation:rowIn .34s var(--ease) both;transition:background-color .18s var(--ease)}
+.dt-row:hover{background:var(--card2)}
+.dt-id{display:flex;flex-direction:column;width:128px;flex:none;min-width:0}
+.dt-id b{font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dt-id small{font-size:11px;color:var(--ink3)}
+.dt-bar{flex:1;display:flex;height:14px;background:var(--bg2,#f0f0ee);border-radius:4px;overflow:hidden}
+.dt-down{background:#111;height:100%;transition:width .6s var(--ease)}
+.dt-up{background:#c9c9c4;height:100%;transition:width .6s var(--ease)}
+.dt-val{width:86px;flex:none;text-align:right;font-size:12.5px;font-variant-numeric:tabular-nums}
+.dim-swap-enter-active{transition:opacity .24s var(--ease),transform .3s var(--ease)}
+.dim-swap-leave-active{transition:opacity .14s var(--ease),transform .14s var(--ease)}
+.dim-swap-enter-from{opacity:0;transform:translateY(8px)}
+.dim-swap-leave-to{opacity:0;transform:translateY(-5px)}
+@keyframes barGrow{from{transform:scaleY(0)}to{transform:scaleY(1)}}
+@keyframes rowIn{from{opacity:0;transform:translateY(7px)}to{opacity:1;transform:none}}
+@media(max-width:560px){.dt-id{width:96px}.dt-val{width:72px}}
+@media (prefers-reduced-motion:reduce){
+  .bar-g,.conn-row,.dt-row,.conn-empty{animation:none}
+  .seg-thumb,.chart-tip,.dt-down,.dt-up,.conn-card,.dim-swap-enter-active,.dim-swap-leave-active{transition:none}
+}
+
+.alias-btn{flex:none;border:1px solid var(--line);background:transparent;color:var(--ink3);font-size:12px;padding:4px 10px;border-radius:999px;cursor:pointer;transition:color .18s var(--ease),border-color .18s var(--ease),transform .18s var(--spring)}
+.alias-btn:hover{color:var(--ink);border-color:var(--ink3)}
+.alias-btn:active{transform:scale(.94)}
+.alias-input{flex:1;min-width:0;margin-left:auto;padding:6px 10px;border:1px solid var(--line);border-radius:10px;background:var(--card2);color:var(--ink);font-size:13px;outline:none;transition:border-color .18s var(--ease),box-shadow .18s var(--ease);animation:rowIn .24s var(--ease) both}
+.alias-input:focus{border-color:var(--ink3);box-shadow:0 0 0 3px color-mix(in srgb,var(--ink) 10%,transparent)}

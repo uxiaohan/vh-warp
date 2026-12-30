@@ -119,38 +119,57 @@
           <span class="s-sub" style="display:block">自上次隧道建立起</span>
           <span class="more-in" style="display:block;padding-top:12px;font-size:12.5px;color:var(--ink2);border-top:1px dashed var(--line);margin-top:12px">最近心跳 <span class="mono">{{ lastProbeTime }}</span></span>
         </div>
-        <button class="card hoverable stat" @click="copyText(proxyAddr,'代理地址')">
-          <span class="s-top"><span class="eyebrow">代理入口</span>
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></span>
-          <span class="s-val mono" style="display:block">{{ S.proxyPort }}</span>
-          <span class="s-sub" style="display:block">Mixed SOCKS5 + HTTP · 点击复制</span>
-          <span class="more-in" style="display:block;padding-top:12px;font-size:12.5px;color:var(--ink2);border-top:1px dashed var(--line);margin-top:12px">单端口自动识别协议，手机 / 电脑 / 路由器均可接入。</span>
+        <button class="card hoverable stat conn-card" @click="openConnections">
+          <span class="s-top"><span class="eyebrow">当前连接</span>
+            <span class="pill ok"><span class="dot"></span>Live</span></span>
+          <span class="s-val" style="display:block">{{ connTotal }} <small class="conn-unit">条 · {{ activeClients.length }} 台设备</small></span>
+          <span class="s-sub" style="display:block">点击查看全部设备 IP</span>
+          <span class="more-in" style="display:block;padding-top:12px;font-size:12.5px;color:var(--ink2);border-top:1px dashed var(--line);margin-top:12px">按来源 IP 聚合 · 含每台在线时长</span>
         </button>
       </div>
 
       <div class="two-col">
           <div class="card panel">
-            <div class="panel-head"><div><h4>实时流量</h4><p>上下行速率 · 总量为近 24 小时累计</p></div><span class="pill ok"><span class="dot"></span>Live</span></div>
-            <div class="rate-row">
-              <div class="rate-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12M6 11l6 6 6-6M4 21h16"/></svg></div>
-              <div class="r-main"><div class="r-name">下行 Download</div><div class="r-val"><span>{{ rateDown.v }}</span> <small style="font-size:13px;color:var(--ink3)">{{ rateDown.u }}</small></div>
-              <div class="rate-bar"><i :style="{width:rateBar(traffic?.downBps)+'%'}"></i></div></div>
+            <div class="panel-head"><div><h4>流量</h4><p>{{ trafficDim==='hour'?'按时间用量 · 每小时一柱 · 近 24 小时':'每台设备用量 · 近 24 小时' }}</p></div>
+              <div class="chart-seg" role="tablist" aria-label="流量维度">
+                <i class="seg-thumb" :style="{transform:trafficDim==='device'?'translateX(100%)':'translateX(0)'}"></i>
+                <button type="button" :class="{on:trafficDim==='hour'}" @click="trafficDim='hour'">按时间</button>
+                <button type="button" :class="{on:trafficDim==='device'}" @click="trafficDim='device'">按设备</button>
+              </div></div>
+            <div class="rate-compact">
+              <div><div class="rc-name">↓ 实时下行</div><div class="rc-val">{{ rateDown.v }} <small>{{ rateDown.u }}</small></div></div>
+              <div><div class="rc-name">↑ 实时上行</div><div class="rc-val">{{ rateUp.v }} <small>{{ rateUp.u }}</small></div></div>
+              <div><div class="rc-name">24h 总下载</div><div class="rc-val">{{ totalDown.v }} <small>{{ totalDown.u }}</small></div></div>
+              <div><div class="rc-name">24h 总上传</div><div class="rc-val">{{ totalUp.v }} <small>{{ totalUp.u }}</small></div></div>
             </div>
-            <div class="rate-row">
-              <div class="rate-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 15V3M6 7l6-6 6 6M4 21h16"/></svg></div>
-              <div class="r-main"><div class="r-name">上行 Upload</div><div class="r-val"><span>{{ rateUp.v }}</span> <small style="font-size:13px;color:var(--ink3)">{{ rateUp.u }}</small></div>
-              <div class="rate-bar"><i :style="{width:rateBar(traffic?.upBps)+'%'}"></i></div></div>
+            <div class="chart-legend"><span><i class="lg-down"></i>下载</span><span><i class="lg-up"></i>上传</span><span class="chart-peak">{{ trafficDim==='hour'?peakText:('设备合计 '+fmtBytes(deviceTraffic.reduce((a,c)=>a+c.down+c.up,0))) }}</span></div>
+            <Transition name="dim-swap" mode="out-in">
+            <div :key="trafficDim" class="dim-body">
+            <template v-if="trafficDim==='hour'">
+            <div class="chart-wrap" ref="chartWrap" @mouseleave="chartTip.show=false">
+              <svg class="traffic-chart" viewBox="0 0 720 230" role="img" aria-label="近24小时每小时流量图">
+                <line v-for="g in [1,2,3]" :key="g" x1="8" x2="712" :y1="gridY(g)" :y2="gridY(g)" class="chart-grid"/>
+                <g v-for="(h,i) in hourly" :key="h.at" class="bar-g" :style="{animationDelay:(i*14)+'ms'}">
+                  <rect :x="barX(i)" :y="chartY(h.down)" :width="barW" :height="chartY(0)-chartY(h.down)" rx="3" class="bar-down" :opacity="i===23?0.45:1"/>
+                  <rect :x="barX(i)" :y="chartY(h.down+h.up)" :width="barW" :height="chartY(h.down)-chartY(h.down+h.up)" rx="3" class="bar-up" :opacity="i===23?0.45:1"/>
+                </g>
+                <rect v-for="(h,i) in hourly" :key="'hit'+h.at" :x="chartX(i)-15" y="0" width="30" height="230" fill="transparent"
+                  @mouseover="showChartTip($event,i)" @click="showChartTip($event,i)"/>
+              </svg>
+              <div class="chart-tip" :class="{show:chartTip.show}" :style="{left:chartTip.left+'px'}" v-html="chartTip.html"></div>
             </div>
-            <div class="traffic-totals">
-              <div class="total-cell">
-                <div class="t-name"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12M6 11l6 6 6-6M4 21h16"/></svg>近 24 小时总下载</div>
-                <div class="t-val"><span>{{ totalDown.v }}</span> <small>{{ totalDown.u }}</small></div>
+            <div class="chart-axis"><span v-for="m in chartAxis" :key="m">{{ m }}</span></div>
+            </template>
+            <div class="device-traffic" v-else>
+              <div v-for="(c,i) in deviceTraffic" :key="c.ip" class="dt-row" :style="{animationDelay:(Math.min(i,14)*22)+'ms'}">
+                <span class="dt-id"><b>{{ c.name||c.ip }}</b><small v-if="c.name" class="mono">{{ c.ip }}</small></span>
+                <span class="dt-bar"><i class="dt-down" :style="{width:dtPct(c.down)+'%'}"></i><i class="dt-up" :style="{width:dtPct(c.up)+'%'}"></i></span>
+                <span class="dt-val mono">{{ fmtBytes(c.down+c.up) }}</span>
               </div>
-              <div class="total-cell">
-                <div class="t-name"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 15V3M6 7l6-6 6 6M4 21h16"/></svg>近 24 小时总上传</div>
-                <div class="t-val"><span>{{ totalUp.v }}</span> <small>{{ totalUp.u }}</small></div>
-              </div>
+              <div v-if="!deviceTraffic.length" class="conn-empty">暂无设备流量</div>
             </div>
+            </div>
+            </Transition>
           </div>
           <div class="card panel">
             <div class="panel-head"><div><h4>节点信息</h4><p>容器与隧道进程</p></div></div>
@@ -239,7 +258,37 @@ const rateDown=computed(()=>fmtRate(traffic.value?.downBps))
 const rateUp=computed(()=>fmtRate(traffic.value?.upBps))
 const totalDown=computed(()=>fmtTotal(traffic.value?.totalDown24h))
 const totalUp=computed(()=>fmtTotal(traffic.value?.totalUp24h))
-function rateBar(v){ return !v?8:Math.min(96,8+Math.log10(v+1)*14) }
+function openConnections(){ S.modal={kind:'connections',title:'当前连接',desc:connTotal.value+' 条连接 · '+activeClients.value.length+' 台设备'} }
+const clients=computed(()=>S.status?.connections?.clients||[])
+const activeClients=computed(()=>clients.value.filter(c=>c.count>0))
+const connTotal=computed(()=>S.status?.connections?.total??clients.value.reduce((a,c)=>a+c.count,0))
+const trafficDim=ref('hour')
+const deviceTraffic=computed(()=>[...clients.value].sort((a,b)=>(b.down+b.up)-(a.down+a.up)))
+const dtMax=computed(()=>Math.max(1,...deviceTraffic.value.map(c=>c.down+c.up)))
+const dtPct=v=>Math.max(0,v/dtMax.value*100)
+const hourly=computed(()=>traffic.value?.hourly||[])
+const chartMax=computed(()=>Math.max(1,...hourly.value.map(h=>h.down+h.up))*1.12)
+const chartX=i=>8+704*(i+0.5)/24
+const chartY=v=>222-208*v/chartMax.value
+const barW=704/24*0.62
+const barX=i=>chartX(i)-barW/2
+const gridY=g=>chartY(chartMax.value/1.12*g/3)
+function fmtBytes(v){const t=fmtTotal(v);return t.v+' '+t.u}
+const peakText=computed(()=>{
+  if(!hourly.value.length)return ''
+  const p=hourly.value.reduce((a,b)=>a.down+a.up>b.down+b.up?a:b)
+  return '峰值 '+fmtHM(new Date(p.at))+' · '+fmtBytes(p.down+p.up)
+})
+const chartAxis=computed(()=>[0,6,12,18,23].map(i=>hourly.value[i]?fmtHM(new Date(hourly.value[i].at)):''))
+const chartWrap=ref(null)
+const chartTip=reactive({show:false,left:0,html:''})
+function showChartTip(e,i){
+  const h=hourly.value[i]; if(!h||!chartWrap.value)return
+  chartTip.html='<b>'+fmtHM(new Date(h.at))+(i===23?'（进行中）':'')+'</b><br>↓ 下载 '+fmtBytes(h.down)+'<br>↑ 上传 '+fmtBytes(h.up)
+  const wr=chartWrap.value.getBoundingClientRect(),er=e.currentTarget.getBoundingClientRect()
+  chartTip.left=Math.max(0,Math.min(wr.width-132,er.left-wr.left-36))
+  chartTip.show=true
+}
 
 const idx=(col,row)=>(col-1)*6+(row-1)
 function dotAt(col,row){
