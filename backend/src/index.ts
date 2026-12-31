@@ -1,7 +1,7 @@
 import { Hono } from "hono";
 import { getCookie, setCookie, deleteCookie } from "hono/cookie";
 import { serveStatic } from "hono/bun";
-import { db, getSetting, setSetting, log, getLogs, clearLogs, listAccounts, getAccount, setDeviceAlias } from "./db";
+import { db, getSetting, setSetting, log, getLogs, clearLogs, listAccounts, getAccount, setDeviceAlias, setCurrentAccount, setPendingAccount } from "./db";
 import { encryptSecret, decryptSecret } from "./crypto";
 import { startProxy, connectionsSnapshot, flushProxyTraffic } from "./proxy";
 import * as proxyMod from "./proxy";
@@ -261,7 +261,8 @@ function validTeam(v: any): boolean {
     /^[A-Za-z0-9][A-Za-z0-9.-]*$/.test(v) && !v.includes("..");
 }
 function maskAccount(a: any) {
-  const { email, ...rest } = a; return { ...rest, license_key: a.license_key ? "••••••" : "" };
+  const { is_current, pending_auth, auth_suspect, retry_at, retry_rounds, ...rest } = a;
+  return { ...rest, license_key: a.license_key ? "••••••" : "" };
 }
 app.get("/api/accounts", async (c) => {
   const list = listAccounts();
@@ -281,6 +282,8 @@ app.post("/api/accounts/reorder", async (c) => {
   if (ids.length !== all.length || new Set(ids).size !== ids.length || ids.some((id: number) => !all.includes(id)))
     return c.json({ error: "账号顺序不完整" }, 400);
   const tx = db.transaction((list: number[]) => {
+    // priority 唯一索引即时检查：先整体偏移避开冲突，再落最终顺序
+    list.forEach((id, i) => db.query("UPDATE accounts SET priority=? WHERE id=?").run(1_000_000 + i, id));
     list.forEach((id, i) => db.query("UPDATE accounts SET priority=? WHERE id=?").run(i, id));
   });
   tx(ids);
@@ -309,8 +312,9 @@ app.post("/api/accounts", async (c) => {
       : b.type === "warp_plus" ? "WARP+ 账号" : "普通免费账号";
   }
   const maxP = (db.query("SELECT COALESCE(MAX(priority),-1) AS m FROM accounts").get() as any).m;
-  const r = db.query("INSERT INTO accounts(name,type,team,license_key,enabled,priority) VALUES(?,?,?,?,1,?)")
-    .run(b.name, b.type, b.team || "", b.license_key ? await encryptSecret(b.license_key) : "", maxP + 1);
+  const r = db.query("INSERT INTO accounts(name,type,team,license_key,enabled,priority,created_at) VALUES(?,?,?,?,1,?,?)")
+    .run(b.name, b.type, b.type === "zero_trust" ? b.team : "",
+      b.type === "warp_plus" && b.license_key ? await encryptSecret(b.license_key) : "", maxP + 1, Date.now());
   const id = Number(r.lastInsertRowid);
   log("info", `添加账号: ${b.name} (${b.type})，自动切换`);
   const act = await activateAccount(id);
@@ -351,11 +355,16 @@ app.put("/api/accounts/:id", async (c) => {
     return c.json({ error: "当前使用中的账号不能禁用，请先切换到其他账号或断开连接" }, 400);
   if (isCurrent && b.team !== undefined && b.team !== acc.team)
     return c.json({ error: "当前使用中的账号不能修改团队名，请先切换到其他账号" }, 400);
-  db.query("UPDATE accounts SET name=?,team=?,enabled=?,priority=? WHERE id=?")
-    .run(b.name ?? acc.name, b.team ?? acc.team,
-         b.enabled !== undefined ? (b.enabled ? 1 : 0) : acc.enabled,
-         b.priority ?? acc.priority, id);
-  if (b.license_key) db.query("UPDATE accounts SET license_key=? WHERE id=?").run(await encryptSecret(b.license_key), id);
+  try {
+    db.query("UPDATE accounts SET name=?,team=?,enabled=?,priority=? WHERE id=?")
+      .run(b.name ?? acc.name, acc.type === "zero_trust" ? (b.team ?? acc.team) : "",
+           b.enabled !== undefined ? (b.enabled ? 1 : 0) : acc.enabled,
+           b.priority ?? acc.priority, id);
+  } catch (e: any) {
+    if (/UNIQUE|CHECK/i.test(String(e?.message || e))) return c.json({ error: "优先级已被其他账号占用或字段不合法" }, 409);
+    throw e;
+  }
+  if (b.license_key && acc.type === "warp_plus") db.query("UPDATE accounts SET license_key=? WHERE id=?").run(await encryptSecret(b.license_key), id);
   return c.json({ ok: true });
 });
 app.delete("/api/accounts/:id", async (c) => {
@@ -367,15 +376,11 @@ app.delete("/api/accounts/:id", async (c) => {
   db.query("DELETE FROM accounts WHERE id=?").run(id);
   // 手动删除账号才删该账号自己的配置备份；删失败只记日志不阻塞
   try { (warpMod as any).deleteRegistrationBackup?.(id); } catch (e: any) { log("error", `删除账号 id=${id} 配置备份失败: ${e?.message || e}`); }
-  if (state.authSuspectAccountId === id) { state.authSuspectAccountId = null; setSetting("auth_suspect_account_id", ""); }
-  if (state.retryAccountId === id) {
-    state.retryAccountId = null; state.retryAt = null; state.retryRounds = 0;
-    setSetting("retry_account_id", ""); setSetting("retry_at", ""); setSetting("retry_rounds", "0");
-  }
-  if (state.pendingAccountId === id) { state.pendingAccountId = null; setSetting("pending_account_id", ""); }
+  if (state.authSuspectAccountId === id) state.authSuspectAccountId = null;
+  if (state.retryAccountId === id) { state.retryAccountId = null; state.retryAt = null; state.retryRounds = 0; }
+  if (state.pendingAccountId === id) state.pendingAccountId = null;
   if (wasCurrent) {
-    state.currentAccountId = null; setSetting("current_account_id", "");
-    if (getSetting("registered_account_id") === String(id)) setSetting("registered_account_id", "");
+    state.currentAccountId = null;
     await disconnectWarp(true);
   }
   log("warn", `删除账号 id=${id}${wasCurrent ? "（当前账号，隧道已断开）" : ""}`);
@@ -480,15 +485,19 @@ startProxy(PROXY_PORT);
   if (u && !pw) log("error", "代理认证用户名已设置但密码解密失败，代理将拒绝所有认证请求，请重新设置代理密码");
 }
 await ensureSvc();
-const savedId = parseInt(getSetting("current_account_id", "0"));
-if (savedId) state.currentAccountId = savedId;
-const pendingId = parseInt(getSetting("pending_account_id", "0"));
-// 待授权账号同时是当前账号 = 授权早已完成、标记残留（旧版授权成功未清库），启动即自愈
-if (pendingId && pendingId !== savedId) state.pendingAccountId = pendingId;
-else if (pendingId) setSetting("pending_account_id", "");
+// current/pending/authSuspect/retry 已由 warp.ts 从 accounts 列加载
+const savedId = state.currentAccountId;
+// 待授权账号同时是当前账号 = 授权早已完成、标记残留，启动即自愈
+if (state.pendingAccountId && state.pendingAccountId === savedId) {
+  state.pendingAccountId = null;
+  setPendingAccount(null);
+}
 const savedAcc = savedId ? getAccount(savedId) : null;
 const first = (savedAcc?.enabled ? savedAcc : null) || listAccounts().find(a => a.enabled);
-if (first && first.id !== savedId) state.currentAccountId = first.id; // 禁用账号不连接，落到第一个启用账号
+if (first && first.id !== savedId) { // 禁用账号不连接，落到第一个启用账号
+  state.currentAccountId = first.id;
+  setCurrentAccount(first.id);
+}
 if (state.available && first && !state.manualDisconnected) connectWarp(first).catch(() => {});
 startScheduler();
 startTrafficSampler();

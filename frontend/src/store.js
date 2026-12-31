@@ -445,9 +445,7 @@ export async function submitCallback(val,btn){
 /* ---------- logs：响应式数组增量 append，key=id 稳定，已有节点不重渲染 ---------- */
 let refreshingLogs=false
 function parseLogTime(v){
-  if(typeof v==='string'&&/^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}/.test(v)&&!/(Z|[+-]\d{2}:?\d{2})$/.test(v))
-    return new Date(v.replace(' ','T')+'Z')
-  return new Date(v)
+  return new Date(typeof v==='number'?v:Number(v)) // 后端 epoch 毫秒
 }
 export const freshLogIds = new Set()
 export async function refreshLogs(){

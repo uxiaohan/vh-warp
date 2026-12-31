@@ -88,7 +88,7 @@ function countBytes(ip: string, down: number, up: number) {
 export function flushProxyTraffic(now = Date.now()) {
   if (pendingTotalDown > 0 || pendingTotalUp > 0) {
     // 整批事务落库，成功后才清 pending；失败保留增量下轮重试，不重复计数
-    addTrafficBatch(pendingTotalDown, pendingTotalUp, [...pending].map(([ip, p]) => [ip, p.down, p.up] as [string, number, number]), now);
+    addTrafficBatch([...pending].map(([ip, p]) => [ip, p.down, p.up] as [string, number, number]), now);
     pending.clear(); pendingTotalDown = 0; pendingTotalUp = 0;
   }
   // 离线设备条目保留 lastSeen 供快照使用；条目过多时只清最旧的离线条目防无界增长

@@ -1,4 +1,4 @@
-import { log, listAccounts, getAccount, getSetting, setSetting, recordProbeBucket, probeDots24h, trafficHourly24h, recordReconnect, reconnectStats24h, type Account } from "./db";
+import { log, listAccounts, getAccount, getSetting, setSetting, recordProbeBucket, probeDots24h, trafficHourly24h, recordReconnect, reconnectStats24h, loadAccountState, setCurrentAccount, setPendingAccount, persistRetryState, type Account } from "./db";
 import { decryptSecret } from "./crypto";
 import { existsSync, readFileSync, accessSync, constants as fsConstants, cpSync, mkdirSync, readdirSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
@@ -52,15 +52,16 @@ export interface WarpState {
   retryRounds: number; // 已失败的切回/单账号重连轮数
 }
 
+const savedAccountState = loadAccountState();
 export const state: WarpState = {
   available: false, connected: false, exitIp: "", warpOn: false, warpValue: "",
-  currentAccountId: null, startedAt: Date.now(),
+  currentAccountId: savedAccountState.currentAccountId, startedAt: Date.now(),
   lastProbeAt: "", lastProbeOk: false, probeHistory: [], failStreak: 0, allFailed: false,
-  rssMb: 0, probeMs: 0, socksOk: null, pendingAccountId: null,
-  authSuspectAccountId: parseInt(getSetting("auth_suspect_account_id", "0")) || null,
-  retryAccountId: parseInt(getSetting("retry_account_id", "0")) || null,
-  retryAt: parseInt(getSetting("retry_at", "0")) || null,
-  retryRounds: parseInt(getSetting("retry_rounds", "0")) || 0,
+  rssMb: 0, probeMs: 0, socksOk: null, pendingAccountId: savedAccountState.pendingAccountId,
+  authSuspectAccountId: savedAccountState.authSuspectAccountId,
+  retryAccountId: savedAccountState.retryAccountId,
+  retryAt: savedAccountState.retryAt,
+  retryRounds: savedAccountState.retryRounds,
   colo: "", loc: "", gateway: "", connectedSince: null, autoRecoveries: reconnectStats24h().count, traffic: null, manualDisconnected: getSetting("manual_disconnected") === "1",
 };
 
@@ -177,14 +178,12 @@ export function extractAuthUrl(out: string): string {
 }
 
 
-// ---------- 切回重试 / 疑似授权失效标记（持久化 settings，重启不丢） ----------
+// ---------- 切回重试 / 疑似授权失效标记（持久化 accounts 列，重启不丢） ----------
 // 核心原则：注册是资产，自动流程永远不删注册/不重新注册/不弹授权；
 // 多次失败只标记 authSuspect 提示用户，重新授权只能用户手动触发。
 function persistRetry() {
-  setSetting("auth_suspect_account_id", state.authSuspectAccountId ? String(state.authSuspectAccountId) : "");
-  setSetting("retry_account_id", state.retryAccountId ? String(state.retryAccountId) : "");
-  setSetting("retry_at", state.retryAt ? String(state.retryAt) : "");
-  setSetting("retry_rounds", String(state.retryRounds || 0));
+  persistRetryState({ authSuspectAccountId: state.authSuspectAccountId, retryAccountId: state.retryAccountId,
+    retryAt: state.retryAt, retryRounds: state.retryRounds });
 }
 export function getRetryState() {
   return { authSuspectAccountId: state.authSuspectAccountId, retryAccountId: state.retryAccountId,
@@ -325,8 +324,7 @@ export async function registerAccount(acc: Account): Promise<{ ok: boolean; auth
   // 授权链接整行完整记日志（日志接口需登录），否则无头容器无法完成 Zero Trust 注册
   log(r.code === 0 ? "info" : "error", `账号 ${acc.name} 注册: ${r.out.slice(0, 600)}`);
   if (authUrl) log("info", `账号 ${acc.name} 授权链接: ${authUrl}`);
-  // ZT 待授权（有 authUrl）绝不提前落 registered_account_id，授权完成连接成功后才落账
-  if (r.code === 0 && !authUrl) setSetting("registered_account_id", String(acc.id));
+  // ZT 待授权（有 authUrl）绝不提前落当前账号，授权完成连接成功后才落账
   return { ok: r.code === 0, authUrl, warning, error: r.code === 0 ? "" : (r.out.split("\n").filter(Boolean).pop() || "注册失败").slice(0, 200) };
 }
 
@@ -393,7 +391,7 @@ export async function submitRegistrationToken(tokenUrl: string): Promise<boolean
   const acc = getAccount(pendingId);
   if (!acc) {
     log("error", `待授权账号 id=${pendingId} 已不存在，清除待授权标记`);
-    state.pendingAccountId = null; setSetting("pending_account_id", "");
+    state.pendingAccountId = null; setPendingAccount(null);
     return false;
   }
   const done = await withWarpLock(async () => {
@@ -411,10 +409,9 @@ export async function submitRegistrationToken(tokenUrl: string): Promise<boolean
       return false;
     }
     state.currentAccountId = acc.id;
-    setSetting("current_account_id", String(acc.id));
-    setSetting("registered_account_id", String(acc.id));
+    setCurrentAccount(acc.id);
     state.pendingAccountId = null;
-    setSetting("pending_account_id", "");
+    setPendingAccount(null);
     state.manualDisconnected = false; setSetting("manual_disconnected", "0");
     clearAuthSuspect(acc.id);
     log("info", `账号 ${acc.name} 授权完成并已连接`);
@@ -443,7 +440,7 @@ async function stopSvcInner(): Promise<void> {
 }
 // 覆盖当前注册前先备份（停 svc 复制、再拉起）；备份失败只告警不阻断手动流程
 async function backupCurrentRegistration(): Promise<void> {
-  const regId = parseInt(getSetting("registered_account_id", "0")) || null;
+  const regId = state.currentAccountId;
   if (!regId || !dirHasFiles(warpStateDir())) return;
   await stopSvcInner();
   backupRegistration(regId);
@@ -451,7 +448,7 @@ async function backupCurrentRegistration(): Promise<void> {
 }
 // 切到有备份的账号：备份当前注册 -> 停 svc -> 恢复目标备份 -> 拉起。失败安全退回。
 async function swapRegistration(targetId: number): Promise<boolean> {
-  const regId = parseInt(getSetting("registered_account_id", "0")) || null;
+  const regId = state.currentAccountId;
   await stopSvcInner();
   if (regId && regId !== targetId && dirHasFiles(warpStateDir())) {
     if (!backupRegistration(regId)) {
@@ -491,24 +488,28 @@ async function connectWarpInner(acc?: Account, opts: ConnectOptions = {}): Promi
     warning = reg.warning;
     if (acc.type === "zero_trust" && reg.authUrl) {
       state.pendingAccountId = acc.id;
-      setSetting("pending_account_id", String(acc.id));
+      setPendingAccount(acc.id);
       log("warn", `账号 ${acc.name} 需要浏览器授权，已设为待授权`);
       return { ok: false, needsAuth: true, authUrl: reg.authUrl, error: "", warning };
     }
     if (!reg.ok) return fail(reg.error || "注册失败");
+    // 新注册已生效：当前账号即该账号（连接失败回滚时再切回旧账号）
+    state.currentAccountId = acc.id;
+    setCurrentAccount(acc.id);
     // 新注册只覆盖该账号自己的配置备份，其他账号备份不动
     await stopSvcInner();
     backupRegistration(acc.id);
     await ensureSvc();
     return null;
   };
-  const isCurrentReg = getSetting("registered_account_id") === String(acc.id) && await hasRegistration();
+  const isCurrentReg = state.currentAccountId === acc.id && await hasRegistration();
   if (!forceRegister && isCurrentReg) {
     log("info", `复用已有注册: ${acc.name}`);
   } else if (!forceRegister && hasRegistrationBackup(acc.id)) {
     log("info", `恢复注册备份: ${acc.name}`);
     if (!(await swapRegistration(acc.id))) return fail(`账号 ${acc.name} 注册备份恢复失败（原注册保留）`);
-    setSetting("registered_account_id", String(acc.id));
+    state.currentAccountId = acc.id;
+    setCurrentAccount(acc.id);
     if (!(await hasRegistration())) {
       log("warn", `账号 ${acc.name} 备份恢复后未检测到注册`);
       if (!allowRegister) return fail(`账号 ${acc.name} 注册备份无效，自动流程不重新注册`);
@@ -529,9 +530,8 @@ async function connectWarpInner(acc?: Account, opts: ConnectOptions = {}): Promi
     return { ...fail(res.error), warning };
   }
   state.currentAccountId = acc.id;
-  setSetting("current_account_id", String(acc.id));
-  setSetting("registered_account_id", String(acc.id));
-  if (state.pendingAccountId === acc.id) { state.pendingAccountId = null; setSetting("pending_account_id", ""); }
+  setCurrentAccount(acc.id);
+  if (state.pendingAccountId === acc.id) { state.pendingAccountId = null; setPendingAccount(null); }
   clearAuthSuspect(acc.id);
   return { ok: true, needsAuth: false, authUrl: "", error: "", warning };
 }
@@ -966,7 +966,7 @@ export async function activateAccount(id: number): Promise<{ ok: boolean; needsA
     // 本地开发无 warp 客户端：仍记录为当前账号，方便 UI 联调
     state.manualDisconnected = false; setSetting("manual_disconnected", "0");
     state.currentAccountId = id;
-    setSetting("current_account_id", String(id));
+    setCurrentAccount(id);
     return { ok: false, needsAuth: false, authUrl: "", error: "WARP 客户端不可用，账号已保存未启用" };
   }
   if (switching) return { ok: false, needsAuth: false, authUrl: "", error: "账号切换进行中" };
