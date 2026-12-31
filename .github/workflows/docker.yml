@@ -15,7 +15,7 @@ jobs:
 
       - name: Generate build time tag
         id: tag
-        run: echo "version=$(TZ=Asia/Shanghai date +'%Y-%m-%d_%H-%M')" >> "$GITHUB_OUTPUT"
+        run: echo "version=$(TZ=Asia/Shanghai date +'%Y-%m-%d_%H.%M')" >> "$GITHUB_OUTPUT"
 
       - uses: docker/setup-qemu-action@v3
 
