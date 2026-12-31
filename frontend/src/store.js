@@ -268,7 +268,9 @@ export function mapAccount(a){
   else if(type==='plus'){ detail='License '+(a.license_key||'••••••'); meta='WARP+ License Key 已保存' }
   else { detail='WARP Free · 自动注册'; meta='无需凭据 · 适合临时备用' }
   return {id:a.id,name:a.name,type,rawType:a.type,detail,meta,
-    active:!!a.current,pending:!!a.pending,authSuspect:!!a.authSuspect,
+    active:!!a.current,pending:!!a.pending,
+    // Team 检测全部正常 = 正常使用，不显示重新授权标记/按钮（后端也会清标记）
+    authSuspect:!!a.authSuspect&&!(a.current&&a.teamCheck&&a.teamCheck.ok===true),
     enabled:a.enabled!==0,teamCheck:a.teamCheck||null}
 }
 export function teamSummary(a){

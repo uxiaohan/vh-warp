@@ -1043,6 +1043,8 @@ export async function teamCheck(acc: Account): Promise<{ ok: boolean | null; che
   const ok: boolean | null = items.some(i => i.ok === false) ? false
     : items.every(i => i.ok === true) ? true
     : null; // 有未检测项时整体未检测，绝不报 true
+  // Team 检测全部正常（已注册+隧道连通+MASQUE+全局）= 账号正常使用，清除重新授权标记/按钮
+  if (ok === true) clearAuthSuspect(acc.id);
   return { ok, checkedAt: new Date().toISOString(), items };
 }
 
