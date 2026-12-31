@@ -31,18 +31,32 @@ export const S = reactive({
   authed:false, authMode:'login', page:'status',
   webPort:61116, proxyPort:61111,
   status:null, accounts:[], busy:false, now:Date.now(),
-  toasts:[], modal:null, theme:'auto',
+  toasts:[], modal:null, theme:savedTheme(),
   addOpen:false, addType:'zero', addBusy:false, pendingAuth:null,
   logs:[], lastLogId:0, logsLoaded:false, logLive:true,
   cfg:{ip:accessHost(),ipAuto:true,client:'clash',mode:'rule',ads:true}, subKey:'',
+  stale:false, lastOkAt:0, subKeyError:false, cfgIpSaving:false,
+  proxyAuth:{username:'',hasPassword:false,loaded:false},
 })
+function savedTheme(){
+  try{ const t=localStorage.getItem('vh-warp-theme'); return ['light','dark','auto'].includes(t)?t:'auto' }catch(e){ return 'auto' }
+}
 export const conn = computed(()=> S.busy ? 'connecting' : (S.status?.connected ? 'connected' : 'disconnected'))
 export const activeAccount = computed(()=> S.accounts.find(a=>a.active) || null)
 export const proxyAddr = computed(()=> location.hostname + ':' + S.proxyPort)
 
 export async function api(path, opts={}){
-  const r = await fetch(path,{method:opts.method||'GET',headers:{'content-type':'application/json'},
-    body:opts.body!==undefined?JSON.stringify(opts.body):undefined})
+  const timeout=opts.timeout===undefined?10000:opts.timeout
+  const ctl=timeout>0?new AbortController():null
+  const timer=ctl?setTimeout(()=>ctl.abort(),timeout):null
+  let r
+  try{
+    r = await fetch(path,{method:opts.method||'GET',headers:{'content-type':'application/json'},
+      body:opts.body!==undefined?JSON.stringify(opts.body):undefined,signal:ctl?.signal})
+  }catch(e){
+    if(e?.name==='AbortError')throw new Error('请求超时，后端可能正忙或已断开')
+    throw new Error('无法连接管理台后端')
+  }finally{ if(timer)clearTimeout(timer) }
   const j = await r.json().catch(()=>({}))
   if(r.status===401 && !path.startsWith('/api/auth/')){ showAuth(); throw new Error(j.error||'未登录') }
   if(!r.ok) throw new Error(j.error||('请求失败 HTTP '+r.status))
@@ -99,12 +113,17 @@ export function applyTheme(){
 }
 export function toggleTheme(){
   S.theme=effectiveDark()?'light':'dark';applyTheme()
+  try{localStorage.setItem('vh-warp-theme',S.theme)}catch(e){}
   toast(S.theme==='dark'?'已切换深色模式':'已切换浅色模式','','info')
 }
 
 /* ---------- auth / polling ---------- */
 let pollTimer=null,uptimeTimer=null
-export function showAuth(){ S.authed=false; stopPolling() }
+export function showAuth(){
+  S.authed=false; S.modal=null; S.addOpen=false; S.stale=false
+  document.body.style.overflow=''
+  stopPolling()
+}
 export function showApp(){ S.authed=true; startPolling() }
 export async function initAuth(){
   applyTheme()
@@ -140,25 +159,51 @@ export function logout(){
 export function goPage(name){
   S.page=name; window.scrollTo(0,0)
 }
+let statusSeq=0,accountsSeq=0,lastAccountsAt=0
 export async function refreshStatus(){
-  S.status=await api('/api/status')
-  S.webPort=S.status.webPort||S.webPort; S.proxyPort=S.status.proxyPort||S.proxyPort
+  const seq=++statusSeq
+  try{
+    const st=await api('/api/status')
+    if(seq!==statusSeq)return
+    S.status=(st&&typeof st==='object')?st:null
+    S.webPort=S.status?.webPort||S.webPort; S.proxyPort=S.status?.proxyPort||S.proxyPort
+    S.stale=false; S.lastOkAt=Date.now()
+    const curId=S.status?.currentAccount?.id??null
+    const activeId=S.accounts.find(a=>a.active)?.id??null
+    if(curId!==activeId||Date.now()-lastAccountsAt>15000)refreshAccounts().catch(()=>{})
+  }catch(e){
+    if(seq===statusSeq&&S.authed)S.stale=true
+    throw e
+  }
 }
 export async function refreshAccounts(){
+  const seq=++accountsSeq
   const list=await api('/api/accounts')
-  S.accounts=list.map(mapAccount)
+  if(seq!==accountsSeq)return
+  lastAccountsAt=Date.now()
+  S.accounts=(Array.isArray(list)?list:[]).filter(a=>a&&typeof a==='object').map(mapAccount)
 }
 export async function refreshAll(){
   loadLanIp(); loadSubKey()
   await Promise.all([refreshStatus(),refreshAccounts(),
     ...(S.logLive?[refreshLogs()]:[])])
 }
+let polling=false
+function pollTick(){
+  if(polling||document.hidden)return
+  polling=true
+  Promise.allSettled([refreshStatus(),...(S.logLive?[refreshLogs()]:[])])
+    .finally(()=>{polling=false})
+}
+function onVisible(){ if(!document.hidden&&S.authed)pollTick() }
 function startPolling(){
   if(pollTimer)return
-  pollTimer=setInterval(()=>{ refreshStatus().catch(()=>{}); if(S.logLive)refreshLogs().catch(()=>{}) },3000)
-  uptimeTimer=setInterval(()=>{S.now=Date.now()},1000)
+  document.addEventListener('visibilitychange',onVisible)
+  pollTimer=setInterval(pollTick,3000)
+  uptimeTimer=setInterval(()=>{if(!document.hidden)S.now=Date.now()},1000)
 }
 function stopPolling(){
+  document.removeEventListener('visibilitychange',onVisible)
   if(pollTimer)clearInterval(pollTimer)
   if(uptimeTimer)clearInterval(uptimeTimer)
   pollTimer=null;uptimeTimer=null
@@ -179,7 +224,7 @@ export function fmtOnline(since,now=Date.now()){
   return Math.floor(h/24)+'d '+String(h%24).padStart(2,'0')+'h'
 }
 export const fmtHM=d=>{const p=n=>(n<10?'0':'')+n;return p(d.getHours())+':'+p(d.getMinutes())}
-export function probeDots(){ return S.status?.probeDots||[] }
+export function probeDots(){ return Array.isArray(S.status?.probeDots)?S.status.probeDots:[] }
 export function dotLabel(dot){
   const d=new Date(dot.at),today=new Date()
   return (d.getDate()===today.getDate()&&d.getMonth()===today.getMonth()?'今天':'昨天')+' '+fmtHM(d)
@@ -188,7 +233,7 @@ export async function warpAction(btn,label,path,okMsg){
   if(S.busy)return
   S.busy=true; const restore=btnLoading(btn,label)
   try{
-    const r=await api(path,{method:'POST',body:{}})
+    const r=await api(path,{method:'POST',body:{},timeout:120000})
     if(r.ok===false)toast('操作未成功','隧道探活未通，详见日志','warn')
     else toast(okMsg,'')
     refreshStatus().catch(()=>{})
@@ -211,9 +256,10 @@ export function teamSummary(a){
   if(a.pending)return {ok:false,summary:'待授权，设备注册未完成',
     hints:['点「打开授权链接」登录 Cloudflare 确认，再把 com.cloudflare.warp:// 回调链接整条粘贴回添加账号弹窗提交。']}
   if(!tc)return {ok:false,summary:'未检测',hints:[]}
-  const bad=tc.items.filter(i=>i.ok===false)
+  const items=Array.isArray(tc.items)?tc.items.filter(i=>i&&typeof i==='object'):[]
+  const bad=items.filter(i=>i.ok===false)
   if(!bad.length){
-    const reg=tc.items.find(i=>i.key==='registered')
+    const reg=items.find(i=>i.key==='registered')
     const summary=a.active&&conn.value==='connected'?'已注册连通 · MASQUE / HTTP3 · 全局模式'
       :reg&&/未启用/.test(reg.current)?'未启用，切换后自动检测连通与协议':'检测正常'
     return {ok:true,summary,hints:[]}
@@ -221,22 +267,25 @@ export function teamSummary(a){
   return {ok:false,summary:bad.map(i=>i.label+'：'+i.current).join(' · '),
     hints:bad.map(i=>i.hint).filter(Boolean)}
 }
+const rechecking=new Set()
 export async function recheckAccount(a,btn){
+  if(rechecking.has(a.id)||S.busy)return
+  rechecking.add(a.id)
   const restore=btnLoading(btn,'检测中…')
   try{
-    a.teamCheck=await api('/api/accounts/'+a.id+'/team-check',{method:'POST',body:{}})
+    a.teamCheck=await api('/api/accounts/'+a.id+'/team-check',{method:'POST',body:{},timeout:60000})
     const r=teamSummary(a)
     if(r.ok)toast(a.name+' · Team 检测正常',r.summary)
     else toast(a.name+' · Team 检测异常',r.hints[0]||r.summary,'warn')
   }catch(e){toast('Team 检测失败',e.message,'error')}
-  finally{restore()}
+  finally{rechecking.delete(a.id);restore()}
 }
 export async function switchAccount(target,btn){
   if(S.busy)return
   S.busy=true; const restore=btnLoading(btn,'切换中…')
   const win=target.type==='zero'?window.open('about:blank','_blank'):null
   try{
-    const r=await api('/api/accounts/'+target.id+'/switch',{method:'POST',body:{}})
+    const r=await api('/api/accounts/'+target.id+'/switch',{method:'POST',body:{},timeout:180000})
     if(r.needsAuth&&r.authUrl){
       S.pendingAuth={accountId:target.id,name:target.name,team:target.detail,authLink:r.authUrl}
       if(win)win.location.href=r.authUrl
@@ -254,7 +303,13 @@ export async function switchAccount(target,btn){
   }catch(e){if(win)win.close();toast('切换失败',e.message,'error')}
   finally{S.busy=false;restore()}
 }
+let reordering=false
 export async function moveAccount(id,dir){
+  if(reordering||S.busy)return
+  reordering=true
+  try{ await moveAccountInner(id,dir) }finally{ reordering=false }
+}
+async function moveAccountInner(id,dir){
   const idx=S.accounts.findIndex(a=>a.id===id), swapWith=idx+dir
   if(idx<0||swapWith<0||swapWith>=S.accounts.length)return
   const acc=S.accounts[idx]
@@ -283,6 +338,7 @@ export async function moveAccount(id,dir){
   }catch(e){ toast('顺序保存失败',e.message,'error'); refreshAccounts().catch(()=>{}) }
 }
 export function deleteAccount(a,btn){
+  if(S.busy){toast('正在切换/操作账号','完成后再删除','warn');return}
   confirmModal({title:'删除「'+a.name+'」？',
     desc:a.active?'这是当前使用中的账号，删除后隧道将断开，需要切换到其他账号才能恢复。':'删除后该账号的凭据将从本地移除，此操作不可撤销。',
     okText:'删除',danger:true,icon:IC.trash,
@@ -314,7 +370,7 @@ export async function submitAdd({name,team,license},btn){
   const restore=btnLoading(btn,'添加中…')
   const win=S.addType==='zero'?window.open('about:blank','_blank'):null
   try{
-    const r=await api('/api/accounts',{method:'POST',body})
+    const r=await api('/api/accounts',{method:'POST',body,timeout:180000})
     if(r.needsAuth&&r.authUrl){
       S.pendingAuth={accountId:r.id,name:name||body.team,team:teamDomainOf(body.team),authLink:r.authUrl}
       if(win)win.location.href=r.authUrl
@@ -341,7 +397,7 @@ export async function submitCallback(val,btn){
   S.addBusy=true;S.busy=true
   const restore=btnLoading(btn,'正在完成注册…'); const p=S.pendingAuth
   try{
-    const r=await api('/api/warp/registration-token',{method:'POST',body:{tokenUrl:val}})
+    const r=await api('/api/warp/registration-token',{method:'POST',body:{tokenUrl:val},timeout:180000})
     if(r.ok){ S.pendingAuth=null; S.addOpen=false
       toast('已切换到 '+p.name,'Zero Trust 授权完成 · 隧道重连完成') }
     else toast('授权未完成','回调已提交但隧道探活未通，详见日志','warn')
@@ -353,17 +409,23 @@ export async function submitCallback(val,btn){
 
 /* ---------- logs：响应式数组增量 append，key=id 稳定，已有节点不重渲染 ---------- */
 let refreshingLogs=false
+function parseLogTime(v){
+  if(typeof v==='string'&&/^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}/.test(v)&&!/(Z|[+-]\d{2}:?\d{2})$/.test(v))
+    return new Date(v.replace(' ','T')+'Z')
+  return new Date(v)
+}
 export const freshLogIds = new Set()
 export async function refreshLogs(){
   if(refreshingLogs)return
   refreshingLogs=true
   try{
-    const rows=await api('/api/logs?limit=1000')
+    const raw=await api('/api/logs?limit=1000')
+    const rows=(Array.isArray(raw)?raw:[]).filter(r=>r&&typeof r==='object'&&typeof r.id==='number')
     const maxId=rows.length?rows[rows.length-1].id:0
-    const entries=rows.map(r=>{ const d=new Date(r.created_at)
+    const entries=rows.map(r=>{ const d=parseLogTime(r.created_at)
       return {id:r.id,time:isNaN(d)?'--:--:--':fmtHMS(d),level:r.level,message:r.message} })
     if(!S.logsLoaded||maxId<S.lastLogId||(S.lastLogId>0&&rows.length>=1000&&rows[0].id>S.lastLogId+1)){
-      S.logs=entries; S.lastLogId=maxId; S.logsLoaded=true; return
+      S.logs=entries; S.lastLogId=maxId; S.logsLoaded=true; freshLogIds.clear(); return
     }
     const fresh=entries.filter(l=>l.id>S.lastLogId)
     if(!fresh.length)return
@@ -409,11 +471,20 @@ export function validHost(s){
   const v=String(s).trim()
   return validIPv4(v)||(/^(?=.{1,253}$)[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?)+$/.test(v)&&!v.includes('..'))
 }
-let cfgIpSaveTimer=null
+let cfgIpSaveTimer=null,cfgIpSavePromise=null
 function saveCfgIp(){
   clearTimeout(cfgIpSaveTimer)
-  cfgIpSaveTimer=setTimeout(()=>{ api('/api/settings/lan-ip',{method:'POST',body:{ip:S.cfg.ip,auto:S.cfg.ipAuto}}).catch(()=>{}) },600)
+  S.cfgIpSaving=true
+  cfgIpSavePromise=new Promise(resolve=>{
+    cfgIpSaveTimer=setTimeout(async()=>{
+      try{ await api('/api/settings/lan-ip',{method:'POST',body:{ip:S.cfg.ip,auto:S.cfg.ipAuto}}) }
+      catch(e){ toast('局域网 IP 保存失败','订阅节点 IP 可能与页面不一致：'+e.message,'error') }
+      finally{ S.cfgIpSaving=false; resolve() }
+    },600)
+  })
+  return cfgIpSavePromise
 }
+export async function flushCfgIp(){ if(cfgIpSavePromise)await cfgIpSavePromise }
 export function setCfgIp(v){
   if(!validHost(v))return
   S.cfg.ip=v.trim(); S.cfg.ipAuto=(S.cfg.ip===accessHost())
@@ -440,7 +511,9 @@ export function importUrl(){
 /* 订阅地址：key 即凭证，只在局域网内可达；节点名随出口动态更新 */
 export async function loadSubKey(){
   try{ const r=await api('/api/settings/subscription')
-    if(r&&r.key)S.subKey=r.key }catch(e){}
+    if(r&&r.key){S.subKey=r.key;S.subKeyError=false}
+    else S.subKeyError=true
+  }catch(e){ S.subKeyError=true }
 }
 export function subUrl(){
   const q=[]
@@ -457,3 +530,15 @@ export async function resetSubKey(){
   return (!h||h==='localhost'||h==='::1')?'127.0.0.1':h
 }
 
+
+export async function loadProxyAuth(){
+  try{ const r=await api('/api/settings/proxy-auth')
+    S.proxyAuth={username:r?.username||'',hasPassword:!!r?.hasPassword,loaded:true}
+  }catch(e){ S.proxyAuth.loaded=false }
+  return S.proxyAuth
+}
+export async function saveProxyAuth(username,password){
+  const r=await api('/api/settings/proxy-auth',{method:'POST',body:{username,password}})
+  S.proxyAuth={username:r?.username??username,hasPassword:r?.hasPassword!==undefined?!!r.hasPassword:!!password,loaded:true}
+  return S.proxyAuth
+}

@@ -15,6 +15,7 @@ const COUNTRY_NAMES: Record<string, string> = {
   IN: "印度", PK: "巴基斯坦", BD: "孟加拉国", LK: "斯里兰卡", NP: "尼泊尔",
   AE: "阿联酋", QA: "卡塔尔", SA: "沙特阿拉伯", IL: "以色列", KW: "科威特", OM: "阿曼", BH: "巴林",
   AU: "澳大利亚", NZ: "新西兰",
+  EC: "厄瓜多尔", UY: "乌拉圭", PY: "巴拉圭", TZ: "坦桑尼亚", ET: "埃塞俄比亚",
   ZA: "南非", NG: "尼日利亚", KE: "肯尼亚", EG: "埃及", MA: "摩洛哥", GH: "加纳", TN: "突尼斯", DZ: "阿尔及利亚",
 };
 
@@ -71,12 +72,15 @@ export interface ExitLocation {
 }
 
 export function buildExitLocation(locRaw: string, coloRaw: string): ExitLocation {
-  const colo = String(coloRaw || "").trim().toUpperCase();
+  // loc/colo 净化：只接受字母数字代码，防异常值注入展示/订阅节点名
+  const colo = /^[A-Z0-9]{2,8}$/.test(String(coloRaw || "").trim().toUpperCase())
+    ? String(coloRaw).trim().toUpperCase() : "";
   const coloInfo = COLO_CITIES[colo];
   // 国家以 colo 机房所在国家为准：trace loc 是客户端归属地，
   // 会出现 loc=CN + colo=LAX 的矛盾组合（显示成「中国 · LAX 洛杉矶」）。
   // colo 未收录时才回退 loc。
-  const loc = coloInfo?.[1] || String(locRaw || "").trim().toUpperCase();
+  const locClean = String(locRaw || "").trim().toUpperCase();
+  const loc = coloInfo?.[1] || (/^[A-Z]{2,3}$/.test(locClean) ? locClean : "");
   const country = COUNTRY_NAMES[loc] || loc;
   const coloCity = coloInfo?.[0] || "";
   const coloText = colo ? (coloCity ? `${colo} ${coloCity}` : `${colo} 机房`) : "";

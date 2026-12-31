@@ -20,6 +20,16 @@ export const SUB_FILENAME: Record<SubClient, string> = {
 export interface SubOptions {
   ip: string; port: number; mode: "rule" | "global"; ads: boolean;
   connected: boolean; loc: string; colo: string;
+  username?: string; password?: string; // 代理认证，空 = 无认证
+}
+// YAML 双引号字符串转义（JSON 字符串是合法 YAML 双引号标量），防换行/引号注入配置
+const yq = (v: string) => JSON.stringify(String(v));
+// Surge/Shadowrocket 行格式净化：逗号/等号/换行会破坏字段分隔
+const cleanField = (v: string) => String(v).replace(/[,=\r\n]/g, " ").trim();
+const cleanHost = (v: string) => String(v).replace(/[\s,=\[\]{}#\r\n]/g, "");
+function checkPort(port: number): number {
+  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error(`订阅端口不合法: ${port}`);
+  return port;
 }
 
 // 节点名：Vh-Warp · 美国洛杉矶 LAX · HTTP；未连接标注「未连接」
@@ -31,6 +41,7 @@ export function nodeNames(o: SubOptions): { http: string; socks: string } {
       ? l.country + (l.coloCity || "") + (l.colo ? " " + l.colo : "")
       : (l.colo ? l.colo + " 机房" : "已连接");
   }
+  where = cleanField(where);
   return { http: `Vh-Warp · ${where} · HTTP`, socks: `Vh-Warp · ${where} · SOCKS5` };
 }
 
@@ -48,7 +59,7 @@ function head(client: SubClient, o: SubOptions): string[] {
 function cfgClash(o: SubOptions, n: { http: string; socks: string }): string {
   const global = o.mode === "global", L: string[] = [...head("clash", o), "",
     "mixed-port: 7890", "allow-lan: false", "mode: rule", "log-level: info", "ipv6: true",
-    "external-controller: 127.0.0.1:9090",
+    // 不开 external-controller：无必要功能，避免本机进程无密钥读写代理配置
     "geox-url:", "  geoip: https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geoip.metadb",
     "  mmdb: https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geoip.metadb", "", "dns:", "  enable: true", "  listen: 127.0.0.1:1053",
     "  enhanced-mode: fake-ip", "  fake-ip-range: 198.18.0.1/16",
@@ -58,10 +69,12 @@ function cfgClash(o: SubOptions, n: { http: string; socks: string }): string {
     "  fallback: [https://1.1.1.1/dns-query, https://8.8.8.8/dns-query]",
     "  fallback-filter: { geoip: true, geoip-code: CN }", "",
     "proxies:",
-    "  - name: " + n.http, "    type: http", "    server: " + o.ip, "    port: " + o.port,
-    "  - name: " + n.socks, "    type: socks5", "    server: " + o.ip, "    port: " + o.port, "",
-    "proxy-groups:", "  - name: " + GROUP, "    type: select",
-    "    proxies: [" + n.http + ", " + n.socks + ", DIRECT]", ""];
+    "  - name: " + yq(n.http), "    type: http", "    server: " + yq(cleanHost(o.ip)), "    port: " + checkPort(o.port),
+    ...(o.username ? ["    username: " + yq(o.username), "    password: " + yq(o.password || "")] : []),
+    "  - name: " + yq(n.socks), "    type: socks5", "    server: " + yq(cleanHost(o.ip)), "    port: " + checkPort(o.port),
+    ...(o.username ? ["    username: " + yq(o.username), "    password: " + yq(o.password || "")] : []), "",
+    "proxy-groups:", "  - name: " + yq(GROUP), "    type: select",
+    "    proxies: [" + yq(n.http) + ", " + yq(n.socks) + ", DIRECT]", ""];
   if (!global) {
     const base = "https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/";
     const prov = (name: string, behavior: string, path: string) => {
@@ -118,8 +131,10 @@ function cfgSingbox(o: SubOptions, n: { http: string; socks: string }): string {
     inbounds: [{ type: "mixed", tag: "mixed-in", listen: "127.0.0.1", listen_port: 2080 }],
     outbounds: [
       { type: "selector", tag: GROUP, outbounds: [n.http, n.socks, "direct"], default: n.http },
-      { type: "http", tag: n.http, server: o.ip, server_port: o.port },
-      { type: "socks", tag: n.socks, server: o.ip, server_port: o.port, version: "5" },
+      { type: "http", tag: n.http, server: cleanHost(o.ip), server_port: checkPort(o.port),
+        ...(o.username ? { username: o.username, password: o.password || "" } : {}) },
+      { type: "socks", tag: n.socks, server: cleanHost(o.ip), server_port: checkPort(o.port), version: "5",
+        ...(o.username ? { username: o.username, password: o.password || "" } : {}) },
       { type: "direct", tag: "direct" }],
     route: { rules, rule_set: sets, final: GROUP, auto_detect_interface: true, default_domain_resolver: "local" },
     experimental: { cache_file: { enabled: true } },
@@ -139,9 +154,10 @@ function cfgSurgeLike(client: SubClient, o: SubOptions, n: { http: string; socks
   else L.push("bypass-system = true", "ipv6 = true",
     "dns-server = 223.5.5.5, 119.29.29.29",
     "skip-proxy = 192.168.0.0/16, 10.0.0.0/8, 172.16.0.0/12, localhost, *.local");
+  const authSuffix = o.username ? ", " + cleanField(o.username) + ", " + cleanField(o.password || "") : "";
   L.push("", "[Proxy]",
-    n.http + " = http, " + o.ip + ", " + o.port,
-    n.socks + " = socks5, " + o.ip + ", " + o.port, "",
+    n.http + " = http, " + cleanHost(o.ip) + ", " + checkPort(o.port) + authSuffix,
+    n.socks + " = socks5, " + cleanHost(o.ip) + ", " + checkPort(o.port) + authSuffix, "",
     "[Proxy Group]", GROUP + " = select, " + n.http + ", " + n.socks + ", DIRECT", "", "[Rule]");
   L.push("RULE-SET," + base + "private.txt,DIRECT");
   if (!global) {

@@ -1,5 +1,5 @@
 import { Database } from "bun:sqlite";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, chmodSync } from "node:fs";
 import { dirname } from "node:path";
 
 const dbPath = process.env.DB_PATH || "/data/vh-warp.db";
@@ -9,7 +9,15 @@ const dbPath = process.env.DB_PATH || "/data/vh-warp.db";
 // 健康检查进程改用内存库走完模块初始化，不碰磁盘上的库文件。
 const isHealthcheck = process.argv.includes("--healthcheck");
 if (!isHealthcheck) mkdirSync(dirname(dbPath), { recursive: true });
-export const db = new Database(isHealthcheck ? ":memory:" : dbPath, { create: true });
+let _db: Database;
+try {
+  _db = new Database(isHealthcheck ? ":memory:" : dbPath, { create: true });
+} catch (e: any) {
+  console.error(`[error] 数据库打开失败（文件损坏/磁盘满/权限）: ${dbPath} - ${e?.message || e}。请检查数据卷，必要时从备份恢复 vh-warp.db`);
+  throw e;
+}
+export const db = _db;
+if (!isHealthcheck) { try { chmodSync(dbPath, 0o600); } catch {} } // 内含密码哈希，收紧权限
 if (!isHealthcheck) {
   db.exec("PRAGMA journal_mode=WAL;");
   // 撞上其他连接写锁时等待重试，而不是立刻抛 SQLITE_BUSY 拖垮进程
@@ -66,15 +74,20 @@ CREATE TABLE IF NOT EXISTS reconnect_events (
   at INTEGER NOT NULL
 );
 `);
-// 历史桶只保留近 48 小时，查询窗口为近 24 小时
-try {
-  if (isHealthcheck) throw new Error("healthcheck skip cleanup");
+// 历史桶只保留近 48 小时，查询窗口为近 24 小时。启动清一次 + 每小时定时清，
+// 长跑不清理会让表/WAL 无上限增长（此前靠崩溃重启掩盖）。
+function cleanupOldBuckets() {
   const cutoff = Date.now() - 48 * 3600 * 1000;
   db.query("DELETE FROM probe_buckets WHERE bucket_start < ?").run(cutoff);
   db.query("DELETE FROM traffic_buckets WHERE bucket_start < ?").run(cutoff);
   db.query("DELETE FROM traffic_client_buckets WHERE bucket_start < ?").run(cutoff);
   db.query("DELETE FROM reconnect_events WHERE at < ?").run(cutoff);
-} catch {}
+}
+if (!isHealthcheck) {
+  try { cleanupOldBuckets(); } catch {}
+  const t = setInterval(() => { try { cleanupOldBuckets(); } catch {} }, 3600 * 1000);
+  (t as any).unref?.();
+}
 
 export const BUCKET_MS = 10 * 60 * 1000;
 export function bucketStart(t = Date.now()) { return Math.floor(t / BUCKET_MS) * BUCKET_MS; }
@@ -130,7 +143,7 @@ export function trafficHourly24h(now = Date.now()) {
   const firstHour = lastHour - 23 * hourMs;
   const rows = db.query(`SELECT CAST(bucket_start/${hourMs} AS INTEGER)*${hourMs} AS h,
       COALESCE(SUM(down_bytes),0) AS d, COALESCE(SUM(up_bytes),0) AS u
-    FROM traffic_buckets WHERE bucket_start>=? GROUP BY h`).all(firstHour) as any[];
+    FROM traffic_buckets WHERE bucket_start>=? AND bucket_start<? GROUP BY h`).all(firstHour, lastHour + hourMs) as any[];
   const map = new Map(rows.map(r => [r.h, r]));
   return Array.from({ length: 24 }, (_, i) => {
     const at = firstHour + i * hourMs; const r = map.get(at);
@@ -141,8 +154,9 @@ export function trafficHourly24h(now = Date.now()) {
 export function clientTraffic24h(now = Date.now()) {
   const hourMs = 3600 * 1000;
   const firstHour = Math.floor(now / hourMs) * hourMs - 23 * hourMs;
+  const lastHour = Math.floor(now / hourMs) * hourMs;
   const rows = db.query(`SELECT ip, COALESCE(SUM(down_bytes),0) AS d, COALESCE(SUM(up_bytes),0) AS u
-    FROM traffic_client_buckets WHERE bucket_start>=? GROUP BY ip`).all(firstHour) as any[];
+    FROM traffic_client_buckets WHERE bucket_start>=? AND bucket_start<? GROUP BY ip`).all(firstHour, lastHour + hourMs) as any[];
   return new Map(rows.map(r => [r.ip, { down: Math.round(r.d), up: Math.round(r.u) }]));
 }
 export function getDeviceAliases(): Map<string, string> {
@@ -150,6 +164,8 @@ export function getDeviceAliases(): Map<string, string> {
   return new Map(rows.map(r => [r.ip, r.name]));
 }
 export function setDeviceAlias(ip: string, name: string) {
+  if (!ip || typeof ip !== "string" || ip.length > 64) return;
+  name = String(name || "").trim().slice(0, 40);
   if (!name) { db.query("DELETE FROM device_aliases WHERE ip=?").run(ip); return; }
   db.query(`INSERT INTO device_aliases(ip,name,updated_at) VALUES(?,?,?)
     ON CONFLICT(ip) DO UPDATE SET name=excluded.name, updated_at=excluded.updated_at`).run(ip, name, Date.now());
@@ -166,8 +182,8 @@ export function addTrafficBatch(totalDown: number, totalUp: number, perClient: [
   })();
 }
 export function reconnectStats24h(now = Date.now()) {
-  const r = db.query("SELECT COUNT(*) AS c, MAX(at) AS last FROM reconnect_events WHERE at>?")
-    .get(now - 24 * 3600 * 1000) as any;
+  const r = db.query("SELECT COUNT(*) AS c, MAX(at) AS last FROM reconnect_events WHERE at>? AND at<=?")
+    .get(now - 24 * 3600 * 1000, now) as any;
   return { count: r.c as number, lastAt: (r.last as number) || null };
 }
 
@@ -190,20 +206,26 @@ try {
   ringSeq = ring.length ? Math.max(...ring.map(r => r.id)) : 0;
 } catch {}
 
+let logWritesSincePrune = 0;
 export function log(level: string, message: string) {
   const entry: LogEntry = { id: ++ringSeq, level, message, created_at: new Date().toISOString() };
   ring.push(entry);
   if (ring.length > RING_MAX) ring.splice(0, ring.length - RING_MAX);
   if (level === "warn" || level === "error") {
     try {
-      db.query("INSERT INTO logs(level,message) VALUES(?,?)").run(level, message);
-      db.query("DELETE FROM logs WHERE id NOT IN (SELECT id FROM logs ORDER BY id DESC LIMIT 1000)").run();
+      const r = db.query("INSERT INTO logs(level,message) VALUES(?,?)").run(level, message);
+      // 每 50 次落库才按 id 范围修剪一次，避免每次失败都全表扫描 DELETE 放大写压力
+      if (++logWritesSincePrune >= 50) {
+        logWritesSincePrune = 0;
+        db.query("DELETE FROM logs WHERE id <= ?").run(Number(r.lastInsertRowid) - 1000);
+      }
     } catch {}
   }
   console.log(`[${level}] ${message}`);
 }
 export function getLogs(limit = 200): LogEntry[] {
-  return ring.slice(-Math.min(limit, RING_MAX));
+  const n = Number.isFinite(limit) ? Math.floor(limit) : 200;
+  return ring.slice(-Math.max(1, Math.min(n, RING_MAX)));
 }
 export function clearLogs() {
   ring.length = 0;

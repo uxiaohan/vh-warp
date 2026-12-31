@@ -259,14 +259,14 @@ const rateUp=computed(()=>fmtRate(traffic.value?.upBps))
 const totalDown=computed(()=>fmtTotal(traffic.value?.totalDown24h))
 const totalUp=computed(()=>fmtTotal(traffic.value?.totalUp24h))
 function openConnections(){ S.modal={kind:'connections',title:'当前连接',desc:connTotal.value+' 条连接 · '+activeClients.value.length+' 台设备'} }
-const clients=computed(()=>S.status?.connections?.clients||[])
+const clients=computed(()=>{const r=S.status?.connections?.clients;return (Array.isArray(r)?r:[]).filter(c=>c&&c.ip)})
 const activeClients=computed(()=>clients.value.filter(c=>c.count>0))
 const connTotal=computed(()=>S.status?.connections?.total??clients.value.reduce((a,c)=>a+c.count,0))
 const trafficDim=ref('hour')
 const deviceTraffic=computed(()=>[...clients.value].sort((a,b)=>(b.down+b.up)-(a.down+a.up)))
 const dtMax=computed(()=>Math.max(1,...deviceTraffic.value.map(c=>c.down+c.up)))
 const dtPct=v=>Math.max(0,v/dtMax.value*100)
-const hourly=computed(()=>traffic.value?.hourly||[])
+const hourly=computed(()=>{const r=traffic.value?.hourly;return (Array.isArray(r)?r:[]).filter(h=>h&&typeof h.at==='number')})
 const chartMax=computed(()=>Math.max(1,...hourly.value.map(h=>h.down+h.up))*1.12)
 const chartX=i=>8+704*(i+0.5)/24
 const chartY=v=>222-208*v/chartMax.value

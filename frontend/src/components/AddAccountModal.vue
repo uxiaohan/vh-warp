@@ -10,7 +10,7 @@
         <h3 id="add-modal-title">添加账号<span class="badge" :class="S.addType">{{ TYPE[S.addType].label }}</span></h3>
         <p>{{ sub }}</p>
       </div>
-      <button class="modal-close" type="button" aria-label="关闭添加账号弹窗" @click="close">
+      <button class="modal-close" type="button" aria-label="关闭添加账号弹窗" :disabled="S.addBusy" @click="close">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
       </button>
     </div>
@@ -99,6 +99,7 @@ const note=computed(()=>S.addType==='zero'
 function pickType(k){ S.addType=k; selectOpen.value=false
   nextTick(()=>modalEl.value?.querySelector('.dyn-fields input')?.focus()) }
 function close(){
+  if(S.addBusy)return // 提交中禁关，避免 pendingAuth 到达后弹窗状态错乱
   selectOpen.value=false; S.addOpen=false
   if(S.pendingAuth)toast('账号已保存为「待授权」','点「添加账号」可继续粘贴回调链接','info')
 }
@@ -128,6 +129,15 @@ watch(()=>S.pendingAuth,p=>{
     },120)) }
 })
 function docClick(e){ if(selectEl.value&&!selectEl.value.contains(e.target))selectOpen.value=false }
-onMounted(()=>document.addEventListener('click',docClick))
-onBeforeUnmount(()=>document.removeEventListener('click',docClick))
+function trapTab(e){
+  if(e.key!=='Tab'||!S.addOpen||!modalEl.value)return
+  const els=[...modalEl.value.querySelectorAll('button:not([disabled]),input,textarea,a[href],select,[tabindex]:not([tabindex="-1"])')]
+    .filter(el=>el.offsetParent!==null)
+  if(!els.length)return
+  const first=els[0],last=els[els.length-1]
+  if(e.shiftKey&&document.activeElement===first){e.preventDefault();last.focus()}
+  else if(!e.shiftKey&&document.activeElement===last){e.preventDefault();first.focus()}
+}
+onMounted(()=>{document.addEventListener('click',docClick);document.addEventListener('keydown',trapTab)})
+onBeforeUnmount(()=>{document.removeEventListener('click',docClick);document.removeEventListener('keydown',trapTab)})
 </script>

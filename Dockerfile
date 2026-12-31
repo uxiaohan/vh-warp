@@ -14,7 +14,7 @@ RUN cd backend && bun build --compile --minify src/index.ts --outfile /build/vh-
 # 无 Bun 运行时、无 node_modules；二进制在 /bin/warp-svc、/bin/warp-cli
 FROM debian:bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends \
-      curl gnupg ca-certificates iproute2 \
+      curl gnupg ca-certificates iproute2 tzdata \
     && curl -fsSL https://pkg.cloudflareclient.com/pubkey.gpg | gpg --yes --dearmor -o /usr/share/keyrings/cloudflare-warp-archive-keyring.gpg \
     && echo "deb [signed-by=/usr/share/keyrings/cloudflare-warp-archive-keyring.gpg] https://pkg.cloudflareclient.com/ bookworm main" > /etc/apt/sources.list.d/cloudflare-client.list \
     && apt-get update && apt-get install -y --no-install-recommends cloudflare-mesh \
@@ -23,7 +23,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 WORKDIR /app
 COPY --from=builder /build/vh-warp ./vh-warp
 COPY --from=builder /build/frontend/dist ./frontend/dist
-ENV DB_PATH=/data/vh-warp.db FRONTEND_DIST=/app/frontend/dist WEB_PORT=61116 PROXY_PORT=61111
+ENV TZ=Asia/Shanghai DB_PATH=/data/vh-warp.db FRONTEND_DIST=/app/frontend/dist WEB_PORT=61116 PROXY_PORT=61111
 EXPOSE 61111 61116
 HEALTHCHECK --interval=60s --timeout=15s --retries=3 --start-period=60s \
   CMD ["/app/vh-warp", "--healthcheck"]

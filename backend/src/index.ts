@@ -2,8 +2,10 @@ import { Hono } from "hono";
 import { getCookie, setCookie, deleteCookie } from "hono/cookie";
 import { serveStatic } from "hono/bun";
 import { db, getSetting, setSetting, log, getLogs, clearLogs, listAccounts, getAccount, setDeviceAlias } from "./db";
-import { encryptSecret } from "./crypto";
-import { startProxy, connectionsSnapshot } from "./proxy";
+import { encryptSecret, decryptSecret } from "./crypto";
+import { startProxy, connectionsSnapshot, flushProxyTraffic } from "./proxy";
+import * as proxyMod from "./proxy";
+import * as warpMod from "./warp";
 import { buildExitLocation } from "./exit-location";
 import { buildSubscription, SUB_CLIENTS, SUB_CONTENT_TYPE, SUB_FILENAME, type SubClient } from "./subscription";
 import { state, ensureSvc, checkResolvConf, connectWarp, disconnectWarp, restartWarp, switchAccount, startScheduler, probe, submitRegistrationToken, activateAccount, teamCheck, startTrafficSampler, sampleTraffic, warpSvcPid, probeStats, probeDots, reconnectStats } from "./warp";
@@ -20,6 +22,14 @@ const PROXY_PORT = parsePort("PROXY_PORT", 61111);
 if (WEB_PORT === PROXY_PORT) throw new Error(`WEB_PORT 与 PROXY_PORT 不能相同（${WEB_PORT}）`);
 const DIST = process.env.FRONTEND_DIST || new URL("../../frontend/dist", import.meta.url).pathname;
 
+// 清代理环境变量必须在 healthcheck 分支之前：健康检查 fetch 不能绕代理
+for (const k of ["http_proxy","https_proxy","HTTP_PROXY","HTTPS_PROXY","all_proxy","ALL_PROXY"]) {
+  if (process.env[k]) { log("warn", `清除代理环境变量 ${k}（探活/健康检查须直连）`); delete process.env[k]; }
+}
+// 全局兜底：漏网异常只记日志不退出，避免靠 Docker 反复拉起
+process.on("uncaughtException", (e) => { try { log("error", `未捕获异常（已兜底不退出）: ${e?.stack || e}`); } catch {} });
+process.on("unhandledRejection", (e: any) => { try { log("error", `未处理 Promise 拒绝（已兜底不退出）: ${e?.stack || e}`); } catch {} });
+
 const app = new Hono();
 
 // /healthz 免鉴权，供 Docker healthcheck
@@ -27,26 +37,60 @@ app.get("/healthz", (c) => c.json({ ok: true, available: state.available, connec
 
 // ---------- 鉴权 ----------
 const sessions = new Map<string, number>(); // token -> expiry
-let loginFails = 0;
-let lockUntil = 0;
+const SESSION_MAX = 100;
+function pruneSessions() {
+  const now = Date.now();
+  for (const [t, exp] of sessions) if (exp <= now) sessions.delete(t);
+  while (sessions.size > SESSION_MAX) sessions.delete(sessions.keys().next().value!);
+}
+setInterval(pruneSessions, 3600 * 1000).unref?.();
+
+// 登录限流：按 IP 计数 + 全局上限；verify 前预占名额防并发绕过
+interface RateState { fails: number; inflight: number; lockUntil: number }
+const rateMap = new Map<string, RateState>();
+let globalInflight = 0;
+function clientIp(c: any): string {
+  try { return c.env?.server?.requestIP?.(c.req.raw)?.address || "unknown"; } catch { return "unknown"; }
+}
+function rateAcquire(key: string): RateState | null {
+  if (globalInflight >= 20) return null; // 全局并发上限防 argon2 CPU DoS
+  let st = rateMap.get(key);
+  if (!st) { st = { fails: 0, inflight: 0, lockUntil: 0 }; rateMap.set(key, st); }
+  if (Date.now() < st.lockUntil) return null;
+  if (st.fails + st.inflight >= 5) return null; // 预占：并发请求也占名额
+  st.inflight++; globalInflight++;
+  return st;
+}
+function rateRelease(st: RateState, ok: boolean, label: string) {
+  st.inflight--; globalInflight--;
+  if (ok) { st.fails = 0; return; }
+  st.fails++;
+  if (st.fails >= 5) { st.lockUntil = Date.now() + 5 * 60 * 1000; st.fails = 0; log("warn", `${label}失败 5 次，该来源锁定 5 分钟`); }
+}
+setInterval(() => { const now = Date.now(); for (const [k, v] of rateMap) if (!v.inflight && now > v.lockUntil + 3600e3) rateMap.delete(k); }, 3600 * 1000).unref?.();
 
 function hasPassword() { return !!getSetting("admin_password_hash"); }
 function authed(c: any) {
   const t = getCookie(c, "session");
-  return !!t && (sessions.get(t) || 0) > Date.now();
+  if (!t) return false;
+  const exp = sessions.get(t) || 0;
+  if (exp <= Date.now()) { sessions.delete(t); return false; }
+  return true;
 }
 function issueSession(c: any) {
+  pruneSessions();
   const token = crypto.randomUUID() + crypto.randomUUID();
   sessions.set(token, Date.now() + 7 * 24 * 3600 * 1000);
   setCookie(c, "session", token, { httpOnly: true, path: "/", maxAge: 7 * 24 * 3600, sameSite: "Lax" });
 }
+const validPassword = (v: any) => typeof v === "string" && v.length >= 8 && v.length <= 256;
 
 app.get("/api/auth/state", (c) => c.json({ hasPassword: hasPassword(), loggedIn: authed(c), webPort: WEB_PORT, proxyPort: PROXY_PORT }));
 
 app.post("/api/auth/setup", async (c) => {
   if (hasPassword()) return c.json({ error: "已设置密码" }, 400);
   const { password } = await c.req.json().catch(() => ({}));
-  if (!password || password.length < 8) return c.json({ error: "密码最少 8 位" }, 400);
+  if (!validPassword(password)) return c.json({ error: "密码需 8-256 位" }, 400);
   setSetting("admin_password_hash", await Bun.password.hash(password));
   issueSession(c);
   log("info", "管理员密码已设置");
@@ -54,17 +98,16 @@ app.post("/api/auth/setup", async (c) => {
 });
 
 app.post("/api/auth/login", async (c) => {
-  if (Date.now() < lockUntil) return c.json({ error: "失败次数过多，已锁定，请稍后再试" }, 429);
   const { password } = await c.req.json().catch(() => ({}));
   const hash = getSetting("admin_password_hash");
   if (!hash) return c.json({ error: "尚未设置密码" }, 400);
-  if (password && await Bun.password.verify(password, hash)) {
-    loginFails = 0;
-    issueSession(c);
-    return c.json({ ok: true });
-  }
-  loginFails++;
-  if (loginFails >= 5) { lockUntil = Date.now() + 5 * 60 * 1000; loginFails = 0; log("warn", "登录失败 5 次，锁定 5 分钟"); }
+  if (typeof password !== "string" || !password || password.length > 256) return c.json({ error: "密码错误" }, 401);
+  const st = rateAcquire("login:" + clientIp(c));
+  if (!st) return c.json({ error: "失败次数过多，已锁定，请稍后再试" }, 429);
+  let ok = false;
+  try { ok = await Bun.password.verify(password, hash); } catch {}
+  rateRelease(st, ok, "登录");
+  if (ok) { issueSession(c); return c.json({ ok: true }); }
   return c.json({ error: "密码错误" }, 401);
 });
 
@@ -77,6 +120,7 @@ app.post("/api/auth/logout", (c) => {
 
 // ---------- 客户端订阅（免登录，随机 key 即凭证） ----------
 // 订阅地址只在局域网内可达：订阅通 = 局域网通，节点名随出口动态更新
+// 同步生成、无 await 间隙，并发请求不会生成两个 key
 function subKey(): string {
   let k = getSetting("sub_key", "");
   if (!k) {
@@ -93,7 +137,8 @@ function keyEq(a: string, b: string): boolean {
 }
 function validHost(s: string) {
   const v = String(s).trim();
-  return validIPv4(v) || (/^(?=.{1,253}$)[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?)+$/.test(v) && !v.includes(".."));
+  // 接受单标签局域网主机名（如 nas），也接受多级域名
+  return validIPv4(v) || (/^(?=.{1,253}$)[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?)*$/.test(v) && !v.includes(".."));
 }
 function lanIpAuto() {
   const a = getSetting("lan_ip_auto", "");
@@ -109,7 +154,7 @@ function subHost(c: any) {
   if (host === "localhost" || host === "::1") return "127.0.0.1";
   return validHost(host) ? host : (getSetting("lan_ip", "127.0.0.1") || "127.0.0.1");
 }
-app.get("/sub/:key/:client", (c) => {
+app.get("/sub/:key/:client", async (c) => {
   const client = c.req.param("client") as SubClient;
   if (!SUB_CLIENTS.includes(client) || !keyEq(c.req.param("key"), subKey()))
     return c.text("Not Found", 404);
@@ -119,6 +164,8 @@ app.get("/sub/:key/:client", (c) => {
     mode: c.req.query("mode") === "global" ? "global" : "rule",
     ads: c.req.query("ads") !== "0",
     connected: state.connected, loc: state.loc, colo: state.colo,
+    username: getSetting("proxy_username", "") || undefined,
+    password: (await decryptSecret(getSetting("proxy_password_enc", ""))) || undefined,
   });
   return c.body(body, 200, {
     "Content-Type": SUB_CONTENT_TYPE[client],
@@ -136,9 +183,15 @@ app.use("/api/*", async (c, next) => {
 
 app.post("/api/auth/change-password", async (c) => {
   const { oldPassword, newPassword } = await c.req.json().catch(() => ({}));
-  if (!newPassword || newPassword.length < 8) return c.json({ error: "新密码最少 8 位" }, 400);
-  if (!oldPassword || !(await Bun.password.verify(oldPassword, getSetting("admin_password_hash"))))
+  if (!validPassword(newPassword)) return c.json({ error: "新密码需 8-256 位" }, 400);
+  if (typeof oldPassword !== "string" || !oldPassword || oldPassword.length > 256)
     return c.json({ error: "旧密码错误" }, 401);
+  const st = rateAcquire("change-pw:" + clientIp(c));
+  if (!st) return c.json({ error: "旧密码尝试次数过多，已锁定，请稍后再试" }, 429);
+  let okOld = false;
+  try { okOld = await Bun.password.verify(oldPassword, getSetting("admin_password_hash")); } catch {}
+  rateRelease(st, okOld, "改密旧密码验证");
+  if (!okOld) return c.json({ error: "旧密码错误" }, 401);
   setSetting("admin_password_hash", await Bun.password.hash(newPassword));
   // 改密成功强制退出：吊销全部 session（含当前），前端跳回登录页用新密码重登
   sessions.clear();
@@ -150,6 +203,7 @@ app.post("/api/auth/change-password", async (c) => {
 // ---------- 状态 ----------
 app.get("/api/status", async (c) => {
   sampleTraffic(); // 状态请求时现算，保证总量/小时柱与按设备同一时刻对齐
+  const recStats = reconnectStats();
   const acc = state.currentAccountId ? getAccount(state.currentAccountId) : null;
   return c.json({
     available: state.available, connected: state.connected, warpOn: state.warpOn, warpValue: state.warpValue,
@@ -161,8 +215,8 @@ app.get("/api/status", async (c) => {
     connectedSince: state.connectedSince,
     uptimeSec: state.connected && state.connectedSince ? Math.floor((Date.now() - state.connectedSince) / 1000) : 0,
     processUptimeSec: Math.floor((Date.now() - state.startedAt) / 1000),
-    autoRecoveries: reconnectStats().count,
-    lastReconnectAt: reconnectStats().lastAt,
+    autoRecoveries: recStats.count,
+    lastReconnectAt: recStats.lastAt,
     failStreak: state.failStreak, failThreshold: 3,
     manualDisconnected: state.manualDisconnected,
     probeDots: probeDots(),
@@ -182,7 +236,10 @@ app.get("/api/status", async (c) => {
 // 设备备注名：空名清除备注（回落反向 DNS 名或 IP）
 app.post("/api/devices/alias", async (c) => {
   const { ip, name } = await c.req.json().catch(() => ({}));
-  if (!ip || typeof ip !== "string" || ip.length > 64) return c.json({ error: "IP 不合法" }, 400);
+  const ipOk = typeof ip === "string" && ip.length <= 64 &&
+    (validIPv4(ip) || /^[0-9a-fA-F:]+$/.test(ip) && ip.includes(":"));
+  if (!ipOk) return c.json({ error: "IP 不合法" }, 400);
+  if (name !== undefined && typeof name !== "string") return c.json({ error: "备注不合法" }, 400);
   const clean = String(name || "").trim().slice(0, 40);
   setDeviceAlias(ip, clean);
   return c.json({ ok: true, ip, name: clean });
@@ -190,6 +247,17 @@ app.post("/api/devices/alias", async (c) => {
 app.post("/api/status/probe", async (c) => c.json({ ok: await probe(), exitIp: state.exitIp, warpOn: state.warpOn, warpValue: state.warpValue }));
 
 // ---------- 账号 ----------
+function parseId(raw: string): number | null {
+  if (!/^\d+$/.test(raw)) return null;
+  const n = Number(raw);
+  return Number.isSafeInteger(n) && n > 0 ? n : null;
+}
+const isStr = (v: any, max: number) => typeof v === "string" && v.length <= max;
+// team 防参数注入：只允许字母数字与 . -，拒绝 - 开头/空白/控制字符
+function validTeam(v: any): boolean {
+  return typeof v === "string" && v.length >= 1 && v.length <= 100 &&
+    /^[A-Za-z0-9][A-Za-z0-9.-]*$/.test(v) && !v.includes("..");
+}
 function maskAccount(a: any) {
   const { email, ...rest } = a; return { ...rest, license_key: a.license_key ? "••••••" : "" };
 }
@@ -205,7 +273,7 @@ app.get("/api/accounts", async (c) => {
 });
 app.post("/api/accounts/reorder", async (c) => {
   const b = await c.req.json().catch(() => ({}));
-  const ids = Array.isArray(b.ids) ? b.ids.map(Number) : [];
+  const ids = Array.isArray(b.ids) && b.ids.every((x: any) => Number.isSafeInteger(x) && x > 0) ? b.ids : [];
   const all = listAccounts().map(a => a.id);
   if (ids.length !== all.length || new Set(ids).size !== ids.length || ids.some((id: number) => !all.includes(id)))
     return c.json({ error: "账号顺序不完整" }, 400);
@@ -217,7 +285,9 @@ app.post("/api/accounts/reorder", async (c) => {
   return c.json({ ok: true });
 });
 app.post("/api/accounts/:id/team-check", async (c) => {
-  const acc = getAccount(parseInt(c.req.param("id")));
+  const id = parseId(c.req.param("id"));
+  if (id === null) return c.json({ error: "账号 id 不合法" }, 400);
+  const acc = getAccount(id);
   if (!acc) return c.json({ error: "账号不存在" }, 404);
   return c.json(await teamCheck(acc));
 });
@@ -225,6 +295,10 @@ app.post("/api/accounts", async (c) => {
   const b = await c.req.json().catch(() => ({}));
   if (!["zero_trust", "consumer", "warp_plus"].includes(b.type))
     return c.json({ error: "类型必填" }, 400);
+  if (b.name !== undefined && !isStr(b.name, 64)) return c.json({ error: "名称不合法（最多 64 字）" }, 400);
+  if (b.team !== undefined && b.team !== "" && !validTeam(b.team)) return c.json({ error: "团队名不合法" }, 400);
+  if (b.license_key !== undefined && b.license_key !== "" && !isStr(b.license_key, 512))
+    return c.json({ error: "License 不合法" }, 400);
   if (b.type === "zero_trust" && !b.team) return c.json({ error: "Zero Trust 需填团队名" }, 400);
   // 名称可选，留空自动命名
   if (!String(b.name || "").trim()) {
@@ -237,22 +311,36 @@ app.post("/api/accounts", async (c) => {
   const id = Number(r.lastInsertRowid);
   log("info", `添加账号: ${b.name} (${b.type})，自动切换`);
   const act = await activateAccount(id);
-  // 事务性：ZT 硬失败（无授权链接）不留记录；待授权保留记录并明确状态
-  if (!act.ok && !act.needsAuth && b.type === "zero_trust") {
+  // 事务性：所有类型硬失败都不留孤儿记录；待授权保留记录并明确状态
+  if (!act.ok && !act.needsAuth) {
     db.query("DELETE FROM accounts WHERE id=?").run(id);
-    return c.json({ ok: false, error: act.error || "Zero Trust 注册失败" }, 502);
+    return c.json({ ok: false, error: act.error || "账号启用失败" }, 502);
   }
   return c.json({ ok: true, id, switched: act.ok, needsAuth: act.needsAuth, authUrl: act.authUrl, error: act.error || "" });
 });
 app.post("/api/accounts/:id/switch", async (c) => {
-  const r = await activateAccount(parseInt(c.req.param("id")));
+  const id = parseId(c.req.param("id"));
+  if (id === null) return c.json({ error: "账号 id 不合法" }, 400);
+  const r = await activateAccount(id);
   return c.json({ ok: r.ok, needsAuth: r.needsAuth, authUrl: r.authUrl, error: r.error || "" });
 });
 app.put("/api/accounts/:id", async (c) => {
-  const id = parseInt(c.req.param("id"));
+  const id = parseId(c.req.param("id"));
+  if (id === null) return c.json({ error: "账号 id 不合法" }, 400);
   const b = await c.req.json().catch(() => ({}));
   const acc = getAccount(id);
   if (!acc) return c.json({ error: "账号不存在" }, 404);
+  if (b.name !== undefined && !isStr(b.name, 64)) return c.json({ error: "名称不合法（最多 64 字）" }, 400);
+  if (b.team !== undefined && b.team !== "" && !validTeam(b.team)) return c.json({ error: "团队名不合法" }, 400);
+  if (b.license_key !== undefined && b.license_key !== "" && !isStr(b.license_key, 512))
+    return c.json({ error: "License 不合法" }, 400);
+  if (b.priority !== undefined && !(Number.isSafeInteger(b.priority) && b.priority >= 0 && b.priority <= 10000))
+    return c.json({ error: "优先级不合法" }, 400);
+  const isCurrent = state.currentAccountId === id;
+  if (isCurrent && b.enabled === false)
+    return c.json({ error: "当前使用中的账号不能禁用，请先切换到其他账号或断开连接" }, 400);
+  if (isCurrent && b.team !== undefined && b.team !== acc.team)
+    return c.json({ error: "当前使用中的账号不能修改团队名，请先切换到其他账号" }, 400);
   db.query("UPDATE accounts SET name=?,team=?,enabled=?,priority=? WHERE id=?")
     .run(b.name ?? acc.name, b.team ?? acc.team,
          b.enabled !== undefined ? (b.enabled ? 1 : 0) : acc.enabled,
@@ -261,7 +349,10 @@ app.put("/api/accounts/:id", async (c) => {
   return c.json({ ok: true });
 });
 app.delete("/api/accounts/:id", async (c) => {
-  const id = parseInt(c.req.param("id"));
+  const id = parseId(c.req.param("id"));
+  if (id === null) return c.json({ error: "账号 id 不合法" }, 400);
+  if ((warpMod as any).isSwitching?.()) return c.json({ error: "账号切换进行中，请稍后再删除" }, 409);
+  if (!getAccount(id)) return c.json({ error: "账号不存在" }, 404);
   const wasCurrent = state.currentAccountId === id;
   db.query("DELETE FROM accounts WHERE id=?").run(id);
   if (state.pendingAccountId === id) { state.pendingAccountId = null; setSetting("pending_account_id", ""); }
@@ -283,7 +374,7 @@ app.post("/api/warp/connect", async (c) => {
 app.post("/api/warp/disconnect", async (c) => { await disconnectWarp(true); return c.json({ ok: true }); });
 app.post("/api/warp/registration-token", async (c) => {
   const { tokenUrl } = await c.req.json().catch(() => ({}));
-  if (!tokenUrl || !String(tokenUrl).startsWith("com.cloudflare.warp://"))
+  if (!tokenUrl || typeof tokenUrl !== "string" || tokenUrl.length > 4096 || !tokenUrl.startsWith("com.cloudflare.warp://"))
     return c.json({ error: "请粘贴 com.cloudflare.warp:// 开头的授权链接" }, 400);
   return c.json({ ok: await submitRegistrationToken(String(tokenUrl).trim()) });
 });
@@ -311,9 +402,35 @@ app.post("/api/settings/subscription/reset", (c) => {
   return c.json({ ok: true, key, webPort: WEB_PORT, proxyPort: PROXY_PORT });
 });
 
+// 代理认证：默认无密码；设置后 SOCKS5/HTTP 代理需用户名密码，订阅配置同步带上
+app.get("/api/settings/proxy-auth", (c) => c.json({
+  username: getSetting("proxy_username", ""),
+  hasPassword: !!getSetting("proxy_password_enc", ""),
+}));
+app.post("/api/settings/proxy-auth", async (c) => {
+  const { username, password } = await c.req.json().catch(() => ({}));
+  const u = typeof username === "string" ? username.trim() : "";
+  const pw = typeof password === "string" ? password : "";
+  if (!u && !pw) {
+    setSetting("proxy_username", ""); setSetting("proxy_password_enc", "");
+    (proxyMod as any).setProxyAuth?.("", "");
+    log("info", "代理认证已关闭（无密码）");
+    return c.json({ ok: true, username: "", hasPassword: false });
+  }
+  if (!u || !pw) return c.json({ error: "用户名和密码需同时填写，或同时留空关闭认证" }, 400);
+  if (u.length > 64 || /[:\u0000-\u001f\u007f,=]/.test(u)) return c.json({ error: "用户名不合法（最多 64 字，不能含冒号/逗号/控制字符）" }, 400);
+  if (pw.length > 128 || /[\u0000-\u001f\u007f,]/.test(pw)) return c.json({ error: "密码不合法（最多 128 字，不能含逗号/控制字符）" }, 400);
+  setSetting("proxy_username", u);
+  setSetting("proxy_password_enc", await encryptSecret(pw));
+  (proxyMod as any).setProxyAuth?.(u, pw);
+  log("info", "代理认证已更新，立即生效");
+  return c.json({ ok: true, username: u, hasPassword: true });
+});
+
 // ---------- 日志 ----------
 app.get("/api/logs", (c) => {
-  const limit = Math.min(parseInt(c.req.query("limit") || "200"), 1000);
+  const raw = c.req.query("limit") || "200";
+  const limit = /^\d+$/.test(raw) ? Math.max(1, Math.min(parseInt(raw), 1000)) : 200;
   return c.json(getLogs(limit));
 });
 app.post("/api/logs/clear", (c) => { clearLogs(); log("info", "日志已清空"); return c.json({ ok: true }); });
@@ -331,16 +448,20 @@ app.get("*", async (c) => {
 // ---------- 启动 ----------
 if (process.argv.includes("--healthcheck")) {
   try {
-    const r = await fetch(`http://127.0.0.1:${WEB_PORT}/healthz`);
+    const r = await fetch(`http://127.0.0.1:${WEB_PORT}/healthz`, { signal: AbortSignal.timeout(5000) });
     process.exit(r.ok ? 0 : 1);
   } catch { process.exit(1); }
 }
-// 探活/出口检测必须直连走隧道：清掉代理环境变量，防 fetch 绕代理环路或误判 warp=off
-for (const k of ["http_proxy","https_proxy","HTTP_PROXY","HTTPS_PROXY","all_proxy","ALL_PROXY"]) {
-  if (process.env[k]) { log("warn", `清除代理环境变量 ${k}（探活须直连隧道）`); delete process.env[k]; }
-}
 checkResolvConf();
+// 代理门禁：隧道未连通/手动断开时拒绝转发，杜绝 fail-open 直连泄漏
+(proxyMod as any).setProxyGate?.(() => state.connected && !state.manualDisconnected);
 startProxy(PROXY_PORT);
+{
+  const u = getSetting("proxy_username", "");
+  const pw = u ? await decryptSecret(getSetting("proxy_password_enc", "")) : "";
+  (proxyMod as any).setProxyAuth?.(u, pw);
+  if (u && !pw) log("error", "代理认证用户名已设置但密码解密失败，代理将拒绝所有认证请求，请重新设置代理密码");
+}
 await ensureSvc();
 const savedId = parseInt(getSetting("current_account_id", "0"));
 if (savedId) state.currentAccountId = savedId;
@@ -348,10 +469,30 @@ const pendingId = parseInt(getSetting("pending_account_id", "0"));
 // 待授权账号同时是当前账号 = 授权早已完成、标记残留（旧版授权成功未清库），启动即自愈
 if (pendingId && pendingId !== savedId) state.pendingAccountId = pendingId;
 else if (pendingId) setSetting("pending_account_id", "");
-const first = (savedId && getAccount(savedId)) || listAccounts().find(a => a.enabled);
+const savedAcc = savedId ? getAccount(savedId) : null;
+const first = (savedAcc?.enabled ? savedAcc : null) || listAccounts().find(a => a.enabled);
+if (first && first.id !== savedId) state.currentAccountId = first.id; // 禁用账号不连接，落到第一个启用账号
 if (state.available && first && !state.manualDisconnected) connectWarp(first).catch(() => {});
 startScheduler();
 startTrafficSampler();
 log("info", `vh-warp 启动: web=${WEB_PORT} proxy=${PROXY_PORT}`);
+
+// 优雅退出：落库流量、断隧道/停 svc，5 秒超时强退
+let shuttingDown = false;
+async function gracefulShutdown(sig: string) {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  log("info", `收到 ${sig}，优雅退出中`);
+  setTimeout(() => process.exit(0), 5000).unref?.();
+  try { flushProxyTraffic(); } catch {}
+  try {
+    if ((warpMod as any).shutdownWarp) await (warpMod as any).shutdownWarp();
+    else await disconnectWarp(true);
+  } catch {}
+  try { flushProxyTraffic(); } catch {}
+  process.exit(0);
+}
+process.on("SIGTERM", () => { void gracefulShutdown("SIGTERM"); });
+process.on("SIGINT", () => { void gracefulShutdown("SIGINT"); });
 
 export default { port: WEB_PORT, hostname: "0.0.0.0", fetch: app.fetch };

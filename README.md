@@ -16,6 +16,7 @@ GitHub：[uxiaohan/vh-warp](https://github.com/uxiaohan/vh-warp) · Docker Hub�
 - 🌍 连接节点 — 按 colo 机房位置显示（如「美国·洛杉矶（LAX 机房）」），机房由 Cloudflare 分配
 - 🟢 探活点阵 — 近 24 小时每 10 分钟一点（通绿 / 不通红 / 断开灰），悬浮看时间状态，可用率不计断开
 - 📊 流量统计 — 实时上下行速率 + 近 24 小时总下载 / 总上传，按时间（每小时柱状）与按设备两种视图，同一计数口径、总和对得上，重启不丢
+- 🔐 代理认证 — 默认无密码，设置页可设用户名密码（都清空即关闭），客户端连接代理时填写
 - 🔌 当前连接 — 实时连接条数与接入设备台数，点击查看每台设备 IP / 设备名 / 在线时长，可搜索、可备注设备名
 - ✅ Team 检测 — 每个 Zero Trust 账号卡片本地检测注册 / 连通 / MASQUE / 全局模式，异常给后台调整提示
 - 💓 断线自愈 — 探活、自动重连、切换账号、失败回滚，默认开启无需配置
@@ -39,17 +40,20 @@ services:
   vh-warp:
     image: uxiaohan/vh-warp:latest
     # 或 GHCR：ghcr.io/uxiaohan/vh-warp:latest
+    pull_policy: always
     container_name: vh-warp
     restart: always
+    stop_grace_period: 30s
     ports:
       - "${PROXY_PORT:-61111}:${PROXY_PORT:-61111}"   # 安全连接 SOCKS5 + HTTP
       - "${WEB_PORT:-61116}:${WEB_PORT:-61116}"       # Web 管理
     environment:
       - WEB_PORT=${WEB_PORT:-61116}
       - PROXY_PORT=${PROXY_PORT:-61111}
+      - TZ=Asia/Shanghai
     # 必须显式 DNS：Docker 内嵌 DNS 127.0.0.11 查询不走加密隧道（DNS 隐私泄漏）
-    dns: [1.1.1.1, 1.0.0.1, 223.5.5.5]
-    dns_opt: ["timeout:2", "attempts:1"]
+    dns: [1.1.1.1, 1.0.0.1]
+    dns_opt: ["timeout:2", "attempts:2"]
     cap_add:
       - NET_ADMIN
     devices:
@@ -76,7 +80,9 @@ docker compose up -d
 
 改端口：`WEB_PORT=8080 PROXY_PORT=1080 docker compose up -d`，或在同目录 `.env` 写入两变量。宿主机与容器内同号，改完重建容器生效。
 
-本地构建：`git clone https://github.com/uxiaohan/vh-warp.git && cd vh-warp && docker compose up -d --build`
+更新：`docker compose pull && docker compose up -d`（compose 默认拉取发布镜像，不会误用本地旧镜像）。
+
+本地构建：`git clone https://github.com/uxiaohan/vh-warp.git && cd vh-warp`，取消 compose 里 `build: .` 的注释并把 `image` 改为 `vh-warp:latest`，再 `docker compose up -d --build`。
 
 ## 🧭 使用说明
 
@@ -121,7 +127,8 @@ warp-svc 崩溃指数退避拉起；全部账号失败持续重试并在状态�
 
 ## ⚠️ 注意事项
 
-- 🚫 安全连接 / Web 端口**不可映射到公网**；连接无密码，仅限局域网信任环境。
+- 🚫 安全连接 / Web 端口**不可映射到公网**；连接默认无密码（设置页可开启代理认证），仅限局域网信任环境。
+- 🌐 注册阶段隧道未通时靠 1.1.1.1 / 1.0.0.1 解析 Cloudflare 域名，需能直连其 UDP 53；不设国内 DNS 兜底防泄漏。
 - 🌐 连接 IP 为 Cloudflare 机房 IP。
 - 🔌 安全连接仅 TCP，不支持 SOCKS5 UDP ASSOCIATE。
 - 🛠️ 技术栈：前端 Vue 3（SFC 组件化）+ Vite 编译，后端 Bun + Hono + SQLite 托管构建产物，Docker 多阶段构建、最终镜像只带 dist 与 Bun 编译的单二进制（不带源码与 node_modules）· Cloudflare 官方无头客户端 `cloudflare-mesh`。预览单文件由 `scripts/inline-preview.mjs` 把 dist 内联成单个 HTML，与项目同一份编译产物。

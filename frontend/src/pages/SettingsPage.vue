@@ -52,7 +52,8 @@
 
           <div class="field">
             <label>订阅地址</label>
-            <input class="input mono" :value="S.subKey?subUrl():'正在生成…'" readonly autocomplete="off" spellcheck="false" @click="$event.target.select()">
+            <input class="input mono" :value="S.subKey?subUrl():(S.subKeyError?'订阅 key 加载失败':'正在生成…')" readonly autocomplete="off" spellcheck="false" @click="$event.target.select()">
+            <span v-if="S.subKeyError&&!S.subKey" class="hint subkey-err">没拿到订阅 key，<a href="#" @click.prevent="retrySubKey">点此重试</a>；后端恢复后刷新页面也可以。</span>
             <span class="hint">{{ S.cfg.ip==='127.0.0.1'?'当前是本机地址，一键导入只对本机软件有效；手机导入请用局域网 IP 打开本页。':'订阅只在局域网内可达：订阅通，局域网就通。' }}重置 key 后旧地址立即失效，客户端需重新导入。</span>
           </div>
 
@@ -75,6 +76,27 @@
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="12" cy="12" r="9.2"/><path d="M12 11v6M12 7.5V8"/></svg>
             <span v-html="CFG_META[S.cfg.client].note"></span>
           </p>
+        </div>
+        <div class="proxy-auth">
+          <div class="term-head-row">
+            <h5>代理认证</h5>
+            <p>默认无密码，局域网设备直连即可。设置用户名和密码后，客户端连接代理时需填写；用户名和密码都清空保存即关闭认证。</p>
+          </div>
+          <div class="pa-grid">
+            <div class="field">
+              <label for="pa-user">用户名</label>
+              <input class="input mono" id="pa-user" v-model="paUser" placeholder="留空 = 不启用认证" autocomplete="off" spellcheck="false">
+            </div>
+            <div class="field">
+              <label for="pa-pass">密码</label>
+              <input class="input mono" id="pa-pass" v-model="paPass" type="password" autocomplete="new-password"
+                :placeholder="S.proxyAuth.hasPassword?'已设置，修改需重新输入':'设置代理密码'">
+            </div>
+            <button type="button" class="btn btn-primary pa-save" :disabled="paSaving" @click="savePa">
+              <span v-if="paSaving" class="spinner"></span><span>{{ paSaving?'保存中…':'保存认证' }}</span>
+            </button>
+          </div>
+          <span class="hint pa-state" :class="{on:S.proxyAuth.hasPassword}">{{ paStateText }}</span>
         </div>
         <div class="term-cmds">
           <div class="term-head-row">
@@ -155,9 +177,9 @@
     </section>
 </template>
 <script setup>
-import { ref, computed, watch } from 'vue'
+import { ref, computed, watch, onMounted } from 'vue'
 import Segmented from '../components/Segmented.vue'
-import { S, IC, CFG_META, subUrl, importUrl, resetSubKey, validHost, setCfgIp, accessHost, followAccessIp, copyRaw, toast, api, btnLoading, confirmModal, showAuth } from '../store.js'
+import { S, IC, CFG_META, subUrl, importUrl, resetSubKey, loadSubKey, validHost, setCfgIp, flushCfgIp, accessHost, followAccessIp, copyRaw, toast, api, btnLoading, confirmModal, showAuth, loadProxyAuth, saveProxyAuth } from '../store.js'
 
 const clients=[
   {id:'clash',name:'Clash Meta',badge:'推荐',desc:'MetaCubeX meta-rules-dat 规则集（.mrs）：国内直连、国外代理、广告拦截，YAML 订阅。'},
@@ -173,15 +195,17 @@ function cfgGuard(){
   toast('先填对局域网 IP','例如 192.168.1.10','error')
   document.querySelector('#cfg-ip')?.focus(); return false
 }
-function importSub(){
+async function importSub(){
   if(!cfgGuard())return
-  if(!S.subKey){toast('订阅 key 生成中','稍等一秒再导入','error');return}
+  if(!S.subKey){toast(S.subKeyError?'订阅 key 加载失败':'订阅 key 生成中',S.subKeyError?'点订阅地址下方「点此重试」':'稍等一秒再导入','error');return}
+  await flushCfgIp()
   toast('正在唤起 '+CFG_META[S.cfg.client].name,'未安装或没反应时，复制订阅地址手动导入','info')
   window.location.href=importUrl()
 }
-function copySub(){
+async function copySub(){
   if(!cfgGuard())return
-  if(!S.subKey){toast('订阅 key 生成中','稍等一秒再复制','error');return}
+  if(!S.subKey){toast(S.subKeyError?'订阅 key 加载失败':'订阅 key 生成中',S.subKeyError?'点订阅地址下方「点此重试」':'稍等一秒再复制','error');return}
+  await flushCfgIp()
   copyRaw(subUrl(),()=>toast('订阅地址已复制',CFG_META[S.cfg.client].name+' · 粘贴到客户端添加订阅即可'))
 }
 function resetKey(){
@@ -243,5 +267,32 @@ async function changePw(e){
     toast('密码已修改，已强制退出','请用新密码重新登录')
   }catch(err){toast('修改密码失败',err.message,'error')}
   finally{restore()}
+}
+
+
+/* proxy auth */
+const paUser=ref(''),paPass=ref(''),paSaving=ref(false)
+const paStateText=computed(()=>!S.proxyAuth.loaded?'认证状态未加载，保存前请确认后端可达'
+  :S.proxyAuth.hasPassword?('已启用认证 · 用户名 '+S.proxyAuth.username+'，客户端连接代理时需填用户名密码')
+  :'未启用认证 · 局域网设备可直接连接代理')
+onMounted(async()=>{ await loadProxyAuth(); paUser.value=S.proxyAuth.username||'' })
+async function retrySubKey(){ await loadSubKey(); if(S.subKey)toast('订阅 key 已加载','','info') }
+async function savePa(){
+  if(paSaving.value)return
+  const user=paUser.value.trim(),pass=paPass.value
+  if(user&&!pass){
+    if(S.proxyAuth.hasPassword&&user===S.proxyAuth.username)
+      toast('密码框留空不会保留旧密码','修改认证请重新输入密码；关闭认证请把用户名也清空再保存','warn')
+    else toast('请填写代理密码','只填用户名不填密码无法启用认证','error')
+    document.querySelector('#pa-pass')?.focus(); return
+  }
+  if(!user&&pass){ toast('请填写用户名','关闭认证请把密码也清空再保存','error'); document.querySelector('#pa-user')?.focus(); return }
+  paSaving.value=true
+  try{
+    await saveProxyAuth(user,pass)
+    paPass.value=''
+    toast(user?'代理认证已保存':'代理认证已关闭',user?'客户端连接代理时需填用户名密码':'局域网设备可直接连接代理','info')
+  }catch(e){ toast('代理认证保存失败',e.message,'error') }
+  finally{ paSaving.value=false }
 }
 </script>

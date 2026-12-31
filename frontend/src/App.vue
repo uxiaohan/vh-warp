@@ -20,6 +20,9 @@
   </header>
 
   <main class="wrap">
+    <div class="stale-bar" :class="{show:S.stale}" role="alert">
+      <span class="dot"></span>与管理台后端断开连接，页面数据已过期，恢复后自动刷新
+    </div>
     <StatusPage v-show="S.page==='status'" />
     <AccountsPage v-show="S.page==='accounts'" />
     <LogsPage v-show="S.page==='logs'" />
@@ -119,13 +122,14 @@ import { S, IC, conn, goPage, logout, toggleTheme, effectiveDark, closeModal, in
 
 const dark=computed(()=>{ void S.theme; return effectiveDark() })
 const fail=computed(()=>S.status?.failStreak||0)
-const topCls=computed(()=>conn.value==='connected'?(fail.value>0?'pill warn':'pill ok')
+const topCls=computed(()=>S.stale?'pill bad':conn.value==='connected'?(fail.value>0?'pill warn':'pill ok')
   :conn.value==='connecting'?'pill warn':'pill bad')
-const topText=computed(()=>conn.value==='connected'?(fail.value>0?('探活失败 '+fail.value+' / 3'):'已连接')
+const topText=computed(()=>S.stale?'后端已断开':conn.value==='connected'?(fail.value>0?('探活失败 '+fail.value+' / 3'):'已连接')
   :conn.value==='connecting'?'连接中':'未连接')
 const connQuery=ref('')
 const filteredClients=computed(()=>{
-  const list=(S.status?.connections?.clients||[]).filter(c=>c.count>0).sort((a,b)=>b.count-a.count)
+  const raw=S.status?.connections?.clients
+  const list=(Array.isArray(raw)?raw:[]).filter(c=>c&&c.count>0&&c.ip).sort((a,b)=>b.count-a.count)
   const q=connQuery.value.trim().toLowerCase()
   return q?list.filter(c=>(c.name||'').toLowerCase().includes(q)||c.ip.includes(q)):list
 })
