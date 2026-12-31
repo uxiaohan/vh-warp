@@ -507,6 +507,9 @@ export function startScheduler() {
           await restartWarp();
         }
       }
+    } catch (e: any) {
+      // 调度一轮出错只记日志，绝不让未捕获异常拖垮整个进程
+      log("warn", `容灾调度一轮出错: ${e?.message || e}`);
     } finally {
       ticking = false;
     }
@@ -645,7 +648,7 @@ let trafficTimer: any = null;
 export function startTrafficSampler() {
   if (trafficTimer) return;
   sampleTraffic();
-  trafficTimer = setInterval(sampleTraffic, 2000);
+  trafficTimer = setInterval(() => { try { sampleTraffic(); } catch {} }, 2000);
 }
 
 // warp-svc pid：优先本进程拉起的子进程，否则 pgrep

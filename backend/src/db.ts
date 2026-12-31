@@ -3,9 +3,19 @@ import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 
 const dbPath = process.env.DB_PATH || "/data/vh-warp.db";
-mkdirSync(dirname(dbPath), { recursive: true });
-export const db = new Database(dbPath, { create: true });
-db.exec("PRAGMA journal_mode=WAL;");
+// Docker 健康检查每 60s 以 --healthcheck 另起一个进程，只 fetch /healthz。
+// 它绝不能打开真实库：模块加载时的建表/清理 DELETE 会与主进程抢写锁，
+// busy_timeout 为 0 时主进程探活写入撞锁抛 SQLITE_BUSY 且无人捕获，进程直接退出循环重启。
+// 健康检查进程改用内存库走完模块初始化，不碰磁盘上的库文件。
+const isHealthcheck = process.argv.includes("--healthcheck");
+if (!isHealthcheck) mkdirSync(dirname(dbPath), { recursive: true });
+export const db = new Database(isHealthcheck ? ":memory:" : dbPath, { create: true });
+if (!isHealthcheck) {
+  db.exec("PRAGMA journal_mode=WAL;");
+  // 撞上其他连接写锁时等待重试，而不是立刻抛 SQLITE_BUSY 拖垮进程
+  db.exec("PRAGMA busy_timeout=5000;");
+  db.exec("PRAGMA synchronous=NORMAL;");
+}
 db.exec(`
 CREATE TABLE IF NOT EXISTS accounts (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -58,6 +68,7 @@ CREATE TABLE IF NOT EXISTS reconnect_events (
 `);
 // 历史桶只保留近 48 小时，查询窗口为近 24 小时
 try {
+  if (isHealthcheck) throw new Error("healthcheck skip cleanup");
   const cutoff = Date.now() - 48 * 3600 * 1000;
   db.query("DELETE FROM probe_buckets WHERE bucket_start < ?").run(cutoff);
   db.query("DELETE FROM traffic_buckets WHERE bucket_start < ?").run(cutoff);
@@ -71,6 +82,9 @@ export function bucketStart(t = Date.now()) { return Math.floor(t / BUCKET_MS) *
 // 探活点：每 10 分钟一桶。桶内 bad 粘性保留（失败过就红），
 // none（断开）覆盖 ok，ok 覆盖 none（恢复连接后转绿）。
 export function recordProbeBucket(state: "ok" | "bad" | "none", ms: number | null = null, t = Date.now()) {
+  try { recordProbeBucketInner(state, ms, t); } catch {} // 统计点丢一个无妨，绝不拖垮进程
+}
+function recordProbeBucketInner(state: "ok" | "bad" | "none", ms: number | null, t: number) {
   const b = bucketStart(t);
   const cur = db.query("SELECT state, ms FROM probe_buckets WHERE bucket_start=?").get(b) as any;
   let next = state;
@@ -141,7 +155,15 @@ export function setDeviceAlias(ip: string, name: string) {
     ON CONFLICT(ip) DO UPDATE SET name=excluded.name, updated_at=excluded.updated_at`).run(ip, name, Date.now());
 }
 export function recordReconnect(t = Date.now()) {
-  db.query("INSERT INTO reconnect_events(at) VALUES(?)").run(t);
+  try { db.query("INSERT INTO reconnect_events(at) VALUES(?)").run(t); } catch {}
+}
+// 流量增量整批落库：事务保证总量与按设备要么全成要么全不成，
+// 失败时调用方保留 pending 下轮重试，不会重复计数
+export function addTrafficBatch(totalDown: number, totalUp: number, perClient: [string, number, number][], t = Date.now()) {
+  db.transaction(() => {
+    addTrafficBytes(totalDown, totalUp, t);
+    for (const [ip, d, u] of perClient) addClientTrafficBytes(ip, d, u, t);
+  })();
 }
 export function reconnectStats24h(now = Date.now()) {
   const r = db.query("SELECT COUNT(*) AS c, MAX(at) AS last FROM reconnect_events WHERE at>?")

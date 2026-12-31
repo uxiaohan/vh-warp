@@ -3,7 +3,7 @@
 // 容器内 DNS 由 WARP 隧道接管（Traffic and DNS），不本地直连解析。
 // 背压：write 部分写入时排队，drain 时续写，队列超 256KB 暂停读源端。
 
-import { log, addTrafficBytes, addClientTrafficBytes, clientTraffic24h, getDeviceAliases } from "./db";
+import { log, addTrafficBatch, clientTraffic24h, getDeviceAliases } from "./db";
 import { reverse } from "node:dns/promises";
 
 // ---------- 连接登记与流量计数（统一口径：代理转发字节） ----------
@@ -42,9 +42,11 @@ function countBytes(ip: string, down: number, up: number) {
 }
 // 增量 10 秒落一次库；状态接口把未落库部分一并计入，数字始终对得上
 export function flushProxyTraffic(now = Date.now()) {
-  if (pendingTotalDown > 0 || pendingTotalUp > 0) addTrafficBytes(pendingTotalDown, pendingTotalUp, now);
-  for (const [ip, p] of pending) addClientTrafficBytes(ip, p.down, p.up, now);
-  pending.clear(); pendingTotalDown = 0; pendingTotalUp = 0;
+  if (pendingTotalDown > 0 || pendingTotalUp > 0) {
+    // 整批事务落库，成功后才清 pending；失败保留增量下轮重试，不重复计数
+    addTrafficBatch(pendingTotalDown, pendingTotalUp, [...pending].map(([ip, p]) => [ip, p.down, p.up] as [string, number, number]), now);
+    pending.clear(); pendingTotalDown = 0; pendingTotalUp = 0;
+  }
   for (const [ip, e] of clients)
     if (e.count === 0 && now - e.lastSeen > ONLINE_GRACE_MS) clients.delete(ip);
 }
