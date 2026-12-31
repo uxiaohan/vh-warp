@@ -85,7 +85,8 @@ function countBytes(ip: string, down: number, up: number) {
   p.down += down; p.up += up; pending.set(ip, p);
 }
 // 增量 10 秒落一次库；状态接口把未落库部分一并计入，数字始终对得上
-export function flushProxyTraffic(now = Date.now()) {
+export function flushProxyTraffic() {
+  const now = Date.now();
   if (pendingTotalDown > 0 || pendingTotalUp > 0) {
     // 整批事务落库，成功后才清 pending；失败保留增量下轮重试，不重复计数
     addTrafficBatch([...pending].map(([ip, p]) => [ip, p.down, p.up] as [string, number, number]), now);
@@ -118,15 +119,11 @@ export function connectionsSnapshot() {
   return { total: totalConns, clients: list };
 }
 
-// ---------- 超时与上限（环境变量可调，主要供测试缩短） ----------
-const envMs = (name: string, fallback: number) => {
-  const n = Number(process.env[name]);
-  return Number.isFinite(n) && n > 0 ? n : fallback;
-};
-const MAX_CONNS = envMs("VH_PROXY_MAX_CONNS", 512);
-const HANDSHAKE_TIMEOUT_MS = envMs("VH_PROXY_HANDSHAKE_MS", 10_000);
-const IDLE_TIMEOUT_MS = envMs("VH_PROXY_IDLE_MS", 10 * 60_000);
-const CONNECT_TIMEOUT_MS = envMs("VH_PROXY_CONNECT_MS", 15_000);
+// ---------- 超时与上限 ----------
+const MAX_CONNS = 512;
+const HANDSHAKE_TIMEOUT_MS = 10_000;
+const IDLE_TIMEOUT_MS = 10 * 60_000;
+const CONNECT_TIMEOUT_MS = 15_000;
 const HIGH_WATER = 256 * 1024;
 const QUEUE_HARD_CAP = 4 * 1024 * 1024;
 const PENDING_CAP = 1024 * 1024; // connect 期间缓冲上限
@@ -263,6 +260,14 @@ async function connectUpstream(host: string, port: number, state: ConnState, onR
   }
 }
 
+// 门禁拒绝：隧道未通时统一 warn + 回协议拒绝码 + 断连接
+function rejectGate(state: ConnState, host: string, port: number, reply: Buffer | string): boolean {
+  warnLimited("gate", `隧道未通，拒绝代理连接 ${state.ip} -> ${host}:${port}`);
+  try { state.client.write(reply); } catch {}
+  closeConn(state);
+  return true;
+}
+
 function handleSocksReq(state: ConnState): boolean {
   const client = state.client;
   const b = state.buf;
@@ -295,11 +300,8 @@ function handleSocksReq(state: ConnState): boolean {
     try { client.write(Buffer.from([5, 7, 0, 1, 0, 0, 0, 0, 0, 0])); } catch {}
     closeConn(state); return true;
   }
-  if (!gateOpen(state.ip)) {
-    warnLimited("gate", `隧道未通，拒绝代理连接 ${state.ip} -> ${host}:${port}`);
-    try { client.write(Buffer.from([5, 2, 0, 1, 0, 0, 0, 0, 0, 0])); } catch {} // rep=2 不允许
-    closeConn(state); return true;
-  }
+  if (!gateOpen(state.ip))
+    return rejectGate(state, host, port, Buffer.from([5, 2, 0, 1, 0, 0, 0, 0, 0, 0])); // rep=2 不允许
   if (rest.length) { state.pending.push(Buffer.from(rest)); state.pendingBytes += rest.length; }
   connectUpstream(host, port, state, (ok) => {
     try { client.write(Buffer.from([5, ok ? 0 : 5, 0, 1, 0, 0, 0, 0, 0, 0])); } catch {}
@@ -376,11 +378,8 @@ function handleHttp(state: ConnState): boolean {
     try { client.write("HTTP/1.1 400 Bad Request\r\n\r\n"); } catch {}
     closeConn(state); return true;
   }
-  if (!gateOpen(state.ip)) {
-    warnLimited("gate", `隧道未通，拒绝代理连接 ${state.ip} -> ${target.host}:${target.port}`);
-    try { client.write("HTTP/1.1 503 Service Unavailable\r\n\r\n"); } catch {}
-    closeConn(state); return true;
-  }
+  if (!gateOpen(state.ip))
+    return rejectGate(state, target.host, target.port, "HTTP/1.1 503 Service Unavailable\r\n\r\n");
   if (authRequired(state.ip)) {
     let authed = false;
     for (const line of lines.slice(1)) {
@@ -407,8 +406,8 @@ function handleHttp(state: ConnState): boolean {
   return true;
 }
 
-export function startProxy(port: number) {
-  const server = Bun.listen<ConnState>({
+export function startProxy(port: number): void {
+  Bun.listen<ConnState>({
     hostname: "0.0.0.0",
     port,
     socket: {
@@ -484,5 +483,4 @@ export function startProxy(port: number) {
     },
   });
   console.log(`proxy listening 0.0.0.0:${port} (socks5+http)`);
-  return server;
 }

@@ -1,8 +1,5 @@
 services:
   vh-warp:
-    # 默认拉取发布镜像更新：docker compose pull && docker compose up -d
-    # 本地构建：取消下一行注释并把 image 改回 vh-warp:latest，再 docker compose up -d --build
-    # build: .
     image: ghcr.io/uxiaohan/vh-warp:latest
     pull_policy: always
     container_name: vh-warp
@@ -34,7 +31,6 @@ services:
     environment:
       - WEB_PORT=${WEB_PORT:-61116}
       - PROXY_PORT=${PROXY_PORT:-61111}
-      - TZ=Asia/Shanghai
     volumes:
       - ./data:/data
       # 持久化 WARP 注册状态，容器重建后不用重新走浏览器授权
@@ -43,12 +39,6 @@ services:
     mem_limit: 1g
     memswap_limit: 1g
     pids_limit: 300
-    healthcheck:
-      test: ["CMD", "/app/vh-warp", "--healthcheck"]
-      interval: 60s
-      timeout: 15s
-      retries: 3
-      start_period: 60s
     logging:
       driver: json-file
       options:

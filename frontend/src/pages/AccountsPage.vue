@@ -7,7 +7,7 @@
       <p>共 <b>{{ S.accounts.length }}</b> 个账号。列表顺序就是<b>容灾顺序</b>：当前账号失效时，按顺序依次切换到下一个。用上移 / 下移调整顺位，添加成功后自动切换到新账号。</p>
     </div>
     <button class="btn btn-primary" type="button" @click="S.addOpen=true">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+      <span v-html="IC.plus"></span>
       添加账号
     </button>
   </div>
@@ -30,18 +30,18 @@
       <div class="acc-ava" v-html="TYPE[a.type].icon"></div>
       <div class="acc-main">
         <div class="acc-name"><span class="nm" :title="a.name">{{ a.name }}</span><span class="badge" :class="a.type">{{ TYPE[a.type].label }}</span>
-          <span v-if="a.active" class="pill ok hide-m" style="height:22px;font-size:11px"><span class="dot"></span>使用中</span>
-          <span v-if="a.pending" class="pill warn" style="height:22px;font-size:11px"><span class="dot"></span>待授权</span>
-          <span v-else-if="a.authSuspect" class="pill warn suspect-pill" style="height:22px;font-size:11px"><span class="dot"></span>可能需要重新授权</span>
+          <span v-if="a.active" class="pill sm ok hide-m"><span class="dot"></span>使用中</span>
+          <span v-if="a.pending" class="pill sm warn"><span class="dot"></span>待授权</span>
+          <span v-else-if="a.authSuspect" class="pill sm warn suspect-pill"><span class="dot"></span>可能需要重新授权</span>
         </div>
         <div class="acc-detail mono" :title="a.detail">{{ a.detail }}</div>
         <div v-if="a.type!=='zero'" class="acc-meta"><span class="m-text" :title="a.meta">{{ a.meta }}</span></div>
         <div v-else class="acc-meta">
           <span v-html="IC.shield"></span>
           <span class="m-text" :title="teamTip(a)">Team 检测 · {{ teamSummary(a).summary }}</span>
-          <span class="pill" :class="teamSummary(a).ok?'ok':'warn'" style="height:22px;font-size:11px"><span class="dot"></span>{{ teamSummary(a).ok?'正常':'异常' }}</span>
+          <span class="pill sm" :class="teamSummary(a).ok?'ok':'warn'"><span class="dot"></span>{{ teamSummary(a).ok?'正常':'异常' }}</span>
           <button type="button" class="recheck-btn" aria-label="重新检测 Team 状态" title="重新检测" @click="recheckAccount(a,$event.currentTarget)">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" style="width:13px;height:13px;color:currentColor"><path d="M21 12a9 9 0 1 1-2.64-6.36M21 3v6h-6"/></svg>
+            <span class="recheck-ic" v-html="IC.refresh"></span>
             <span>重新检测</span>
           </button>
         </div>
@@ -57,7 +57,7 @@
         </button>
       </div>
     </article>
-    <div v-if="!S.accounts.length" class="card panel" style="text-align:center;color:var(--ink2)">还没有账号，点右上角「添加账号」开始。</div>
+    <div v-if="!S.accounts.length" class="card panel acc-empty">还没有账号，点右上角「添加账号」开始。</div>
   </div>
 </section>
 </template>
@@ -79,7 +79,6 @@ function askReauth(a,btn){
     okText:'打开授权页',icon:IC.shield,
     onOk:()=>reauthAccount(a,btn)})
 }
-/* 自动切回重试只在该账号行低调显示一处；后端清除计划后随轮询消失 */
 function retryText(a){
   const r=retryInfo.value
   if(!r||String(r.accountId)!==String(a.id)||a.active)return ''

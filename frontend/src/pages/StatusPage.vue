@@ -20,25 +20,24 @@
             <div class="hero-status">
               <span :class="map.cls"><span class="dot"></span><span>{{ map.text }}</span></span>
               <span class="badge" :class="activeAccount?activeAccount.type:''">{{ activeAccount?TYPE[activeAccount.type].label:'无账号' }}</span>
-              <span class="pill mono">{{ loc.colo?'colo '+loc.colo+' · '+loc.country:'colo —' }}</span>
             </div>
             <h3>{{ map.title }}</h3>
             <p class="hero-sub" v-html="map.sub"></p>
             <p class="exit-note">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="12" cy="12" r="9.2"/><path d="M12 11v6M12 7.5V8"/></svg>
+              <span v-html="IC.info"></span>
               <span>出口地按 <b>colo 机房所在国家</b>显示，不按 IP 归属地。机房由 Cloudflare 分配，所以会长期落在 LAX，重启后也可能不变。</span>
             </p>
             <div class="hero-actions">
               <button class="btn btn-primary" @click="restart">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36M21 3v6h-6"/></svg>
+                <span v-html="IC.refresh"></span>
                 重启隧道
               </button>
               <button class="btn btn-ghost" @click="goPage('accounts')">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m17 3 4 4-4 4M21 7H8M7 21l-4-4 4-4M3 17h13"/></svg>
+                <span v-html="IC.swap"></span>
                 切换账号
               </button>
               <button :class="toggleCls" :disabled="conn==='connecting'" :aria-label="toggleLabel" @click="toggleConn">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 2v10"/><path d="M18.4 6.6a9 9 0 1 1-12.8 0"/></svg>
+                <span v-html="IC.power"></span>
                 <span>{{ map.toggle }}</span>
               </button>
             </div>
@@ -108,42 +107,38 @@
       <div class="stat-grid">
         <button class="card hoverable stat" @click="copyText(S.status?.connected?S.status.exitIp:'','出口 IP')">
           <span class="s-top"><span class="eyebrow">出口 IP</span>
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></span>
-          <span class="s-val mono" style="display:block">{{ S.status?.connected&&S.status.exitIp?S.status.exitIp:'—' }}</span>
-          <span class="s-sub" style="display:block">{{ loc.country?(loc.country+'·'+loc.colo+' '+(loc.coloCity||'机房')):'—' }} · 点击复制</span>
-          <span class="more-in" style="display:block;padding-top:12px;font-size:12.5px;color:var(--ink2);border-top:1px dashed var(--line);margin-top:12px">Cloudflare{{ S.status?.warpValue?' · warp='+S.status.warpValue:'' }}{{ S.status?.gateway?' · gateway='+S.status.gateway:'' }}</span>
+            <span v-html="IC.copy"></span></span>
+          <span class="s-val mono">{{ S.status?.connected&&S.status.exitIp?S.status.exitIp:'—' }}</span>
+          <span class="s-sub">{{ loc.country?(loc.country+'·'+loc.colo+' '+(loc.coloCity||'机房')):'—' }} · 点击复制</span>
+          <span class="more-in">Cloudflare{{ S.status?.warpValue?' · warp='+S.status.warpValue:'' }}{{ S.status?.gateway?' · gateway='+S.status.gateway:'' }}</span>
         </button>
         <div class="card stat">
           <span class="s-top"><span class="eyebrow">平均延迟</span>
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg></span>
-          <span class="s-val" style="display:block">{{ ps.avgMs!=null?ps.avgMs+' ms':'—' }}</span>
-          <span class="s-sub" style="display:block">抖动 {{ ps.jitterMs!=null?'±'+ps.jitterMs+' ms':'—' }}</span>
-          <span class="more-in" style="display:block;padding-top:12px;font-size:12.5px;color:var(--ink2);border-top:1px dashed var(--line);margin-top:12px">探活目标 1.1.1.1 · 每 30 秒一次</span>
+            <span v-html="IC.activity"></span></span>
+          <span class="s-val">{{ ps.avgMs!=null?ps.avgMs+' ms':'—' }}</span>
+          <span class="s-sub">抖动 {{ ps.jitterMs!=null?'±'+ps.jitterMs+' ms':'—' }}</span>
+          <span class="more-in">探活目标 1.1.1.1 · 每 30 秒一次</span>
         </div>
         <div class="card stat">
           <span class="s-top"><span class="eyebrow">运行时长</span>
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></span>
-          <span class="s-val mono" style="display:block">{{ uptime }}</span>
-          <span class="s-sub" style="display:block">自上次隧道建立起</span>
-          <span class="more-in" style="display:block;padding-top:12px;font-size:12.5px;color:var(--ink2);border-top:1px dashed var(--line);margin-top:12px">最近心跳 <span class="mono">{{ lastProbeTime }}</span></span>
+            <span v-html="IC.clock"></span></span>
+          <span class="s-val mono">{{ uptime }}</span>
+          <span class="s-sub">自上次隧道建立起</span>
+          <span class="more-in">最近心跳 <span class="mono">{{ lastProbeTime }}</span></span>
         </div>
         <button class="card hoverable stat conn-card" @click="openConnections">
           <span class="s-top"><span class="eyebrow">当前连接</span>
             <span class="pill ok"><span class="dot"></span>Live</span></span>
-          <span class="s-val" style="display:block">{{ connTotal }} <small class="conn-unit">条 · {{ activeClients.length }} 台设备</small></span>
-          <span class="s-sub" style="display:block">点击查看全部设备 IP</span>
-          <span class="more-in" style="display:block;padding-top:12px;font-size:12.5px;color:var(--ink2);border-top:1px dashed var(--line);margin-top:12px">按来源 IP 聚合 · 含每台在线时长</span>
+          <span class="s-val">{{ connTotal }} <small class="conn-unit">条 · {{ activeClients.length }} 台设备</small></span>
+          <span class="s-sub">点击查看全部设备 IP</span>
+          <span class="more-in">按来源 IP 聚合 · 含每台在线时长</span>
         </button>
       </div>
 
       <div class="two-col">
           <div class="card panel">
             <div class="panel-head"><div><h4>流量</h4><p>{{ trafficDim==='hour'?'按时间用量 · 每小时一柱 · 近 24 小时':'每台设备用量 · 近 24 小时' }}</p></div>
-              <div class="chart-seg" role="tablist" aria-label="流量维度">
-                <i class="seg-thumb" :style="{transform:trafficDim==='device'?'translateX(100%)':'translateX(0)'}"></i>
-                <button type="button" :class="{on:trafficDim==='hour'}" @click="trafficDim='hour'">按时间</button>
-                <button type="button" :class="{on:trafficDim==='device'}" @click="trafficDim='device'">按设备</button>
-              </div></div>
+              <Segmented v-model="trafficDim" compact label="流量维度" :options="[{value:'hour',label:'按时间'},{value:'device',label:'按设备'}]" /></div>
             <div class="rate-compact">
               <div><div class="rc-name">↓ 实时下行</div><div class="rc-val">{{ rateDown.v }} <small>{{ rateDown.u }}</small></div></div>
               <div><div class="rc-name">↑ 实时上行</div><div class="rc-val">{{ rateUp.v }} <small>{{ rateUp.u }}</small></div></div>
@@ -189,11 +184,10 @@
           </div>
       </div>
     </section>
-
-    <!-- ===== 账号 ===== -->
     </template>
 <script setup>
 import { computed, ref, reactive } from 'vue'
+import Segmented from '../components/Segmented.vue'
 import { S, conn, activeAccount, authSuspectAccount, proxyAddr, TYPE, IC, exitText, fmtHM, fmtHMS, dotLabel,
   goPage, warpAction, confirmModal, btnLoading, api, refreshStatus, toast, copyText, probeDots } from '../store.js'
 

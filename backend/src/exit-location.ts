@@ -64,14 +64,7 @@ const COLO_CITIES: Record<string, [string, string]> = {
   TUN: ["突尼斯", "TN"], ALG: ["阿尔及尔", "DZ"], DAR: ["达累斯萨拉姆", "TZ"], ADD: ["亚的斯亚贝巴", "ET"],
 };
 
-export interface ExitLocation {
-  text: string;          // 展示文本，如「美国 · LAX 洛杉矶」
-  country: string; countryCode: string;
-  colo: string; coloCity: string;
-  isp: string;           // 固定 Cloudflare
-}
-
-export function buildExitLocation(locRaw: string, coloRaw: string): ExitLocation {
+export function buildExitLocation(locRaw: string, coloRaw: string) {
   // loc/colo 净化：只接受字母数字代码，防异常值注入展示/订阅节点名
   const colo = /^[A-Z0-9]{2,8}$/.test(String(coloRaw || "").trim().toUpperCase())
     ? String(coloRaw).trim().toUpperCase() : "";
@@ -83,10 +76,5 @@ export function buildExitLocation(locRaw: string, coloRaw: string): ExitLocation
   const loc = coloInfo?.[1] || (/^[A-Z]{2,3}$/.test(locClean) ? locClean : "");
   const country = COUNTRY_NAMES[loc] || loc;
   const coloCity = coloInfo?.[0] || "";
-  const coloText = colo ? (coloCity ? `${colo} ${coloCity}` : `${colo} 机房`) : "";
-  return {
-    text: [country, coloText].filter(Boolean).join(" · "),
-    country, countryCode: loc, colo, coloCity,
-    isp: loc || colo ? "Cloudflare" : "",
-  };
+  return { country, countryCode: loc, colo, coloCity };
 }

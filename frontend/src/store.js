@@ -1,6 +1,5 @@
 import { reactive, computed } from 'vue'
 
-/* Vh-Warp 管理台全局状态：Vue3 响应式 store，页面/组件只渲染与派发动作 */
 export const IC = {
   eye:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>',
   eyeOff:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9.9 4.24A9.5 9.5 0 0 1 12 4c6.5 0 10 8 10 8a13.2 13.2 0 0 1-1.67 2.68M6.61 6.61A13.5 13.5 0 0 0 2 12s3.5 8 10 8a9.7 9.7 0 0 0 5.39-1.61"/><path d="m2 2 20 20"/><path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"/></svg>',
@@ -19,13 +18,33 @@ export const IC = {
   pause:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M9 5v14M15 5v14"/></svg>',
   scrollDown:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v13M6 11l6 6 6-6M5 21h14"/></svg>',
   copy:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="12" height="12" rx="2.5"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>',
+  refresh:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36M21 3v6h-6"/></svg>',
+  logo:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M3 5c3 6 6 9 9 14 3-5 6-8 9-14"/><path d="M7.5 5c1.6 3.4 3 5.6 4.5 8 1.5-2.4 2.9-4.6 4.5-8" opacity=".45"/></svg>',
+  logout:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="m16 17 5-5-5-5M21 12H9"/></svg>',
+  github:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 22v-4a4.8 4.8 0 0 0-1-3.5c3 0 6-2 6-5.5.08-1.25-.27-2.48-1-3.5.28-1.15.28-2.35 0-3.5 0 0-1 0-3 1.5-2.64-.5-5.36-.5-8 0C6 2 5 2 5 2c-.3 1.15-.3 2.35 0 3.5A5.403 5.403 0 0 0 4 9c0 3.5 3 5.5 6 5.5-.39.49-.68 1.05-.85 1.65-.17.6-.22 1.23-.15 1.85v4"/><path d="M9 18c-4.51 2-5-2-7-2"/></svg>',
+  ext:'<svg class="ext" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17 17 7M9 7h8v8"/></svg>',
+  activity:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg>',
+  users:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/></svg>',
+  terminal:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m4 17 6-6-6-6M12 19h8"/></svg>',
+  settings:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.9 4.9l2.2 2.2M16.9 16.9l2.2 2.2M2 12h3M19 12h3M4.9 19.1l2.2-2.2M16.9 7.1l2.2-2.2"/></svg>',
+  plus:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>',
+  userPlus:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M19 8v6M22 11h-6"/></svg>',
+  arrowRight:'<svg class="arr" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 6l6 6-6 6"/></svg>',
+  arrowUpRight:'<svg class="arr" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17 17 7M8 7h9v9"/></svg>',
+  swap:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m17 3 4 4-4 4M21 7H8M7 21l-4-4 4-4M3 17h13"/></svg>',
+  power:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 2v10"/><path d="M18.4 6.6a9 9 0 1 1-12.8 0"/></svg>',
+  clock:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>',
+  search:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>',
+  download:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12M6 11l6 6 6-6M4 21h16"/></svg>',
+  key:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="7.5" cy="15.5" r="4.5"/><path d="m11 12 9.5-9.5M17 6l3 3M14.5 8.5l2.5 2.5"/></svg>',
+  import:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m0 0 4-4m-4 4-4-4"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>',
 }
 export const TYPE = {
-  zero:{label:'Zero Trust',name:'Zero Trust 团队',desc:'Cloudflare One 团队账号',icon:IC.shield},
-  free:{label:'普通免费',name:'普通免费账号',desc:'自动注册，零配置',icon:IC.globe},
-  plus:{label:'WARP+',name:'WARP+ 账号',desc:'License Key 激活',icon:IC.zap},
+  zero:{raw:'zero_trust',label:'Zero Trust',name:'Zero Trust 团队',desc:'Cloudflare One 团队账号',icon:IC.shield},
+  free:{raw:'consumer',label:'普通免费',name:'普通免费账号',desc:'自动注册，零配置',icon:IC.globe},
+  plus:{raw:'warp_plus',label:'WARP+',name:'WARP+ 账号',desc:'License Key 激活',icon:IC.zap},
 }
-const TYPE_OF = {zero_trust:'zero',consumer:'free',warp_plus:'plus'}
+const TYPE_OF = Object.fromEntries(Object.entries(TYPE).map(([k,v])=>[v.raw,k]))
 
 export const S = reactive({
   authed:false, authMode:'login', page:'status',
@@ -35,7 +54,7 @@ export const S = reactive({
   addOpen:false, addType:'zero', addBusy:false, pendingAuth:null,
   logs:[], lastLogId:0, logsLoaded:false, logLive:true,
   cfg:{ip:accessHost(),ipAuto:true,client:'clash',mode:'rule',ads:true}, subKey:'',
-  stale:false, lastOkAt:0, subKeyError:false, cfgIpSaving:false,
+  stale:false, subKeyError:false,
   proxyAuth:{username:'',hasPassword:false,loaded:false},
 })
 function savedTheme(){
@@ -43,7 +62,6 @@ function savedTheme(){
 }
 export const conn = computed(()=> S.busy ? 'connecting' : (S.status?.connected ? 'connected' : 'disconnected'))
 export const activeAccount = computed(()=> S.accounts.find(a=>a.active) || null)
-/* 可能需要重新授权：以后端标记为准，前端不留残留——后端清除后轮询即消失 */
 export const authSuspectAccount = computed(()=>{
   const id=S.status?.authSuspectAccountId
   if(id!=null&&id!==''){
@@ -52,7 +70,6 @@ export const authSuspectAccount = computed(()=>{
   }
   return S.accounts.find(a=>a.authSuspect&&!a.pending) || null
 })
-/* 自动切回重试信息：字段缺失/类型不对一律当没有，不崩 */
 export const retryInfo = computed(()=>{
   const id=S.status?.retryAccountId, at=S.status?.retryAt
   if(id==null||id===''||typeof at!=='number'||!isFinite(at)||at<=0)return null
@@ -117,15 +134,13 @@ export function copyText(text,name){
   copyRaw(text,()=>toast('已复制'+name,text))
 }
 
-/* ---------- theme ---------- */
 export function effectiveDark(){
   if(S.theme==='dark')return true
   if(S.theme==='light')return false
   return window.matchMedia('(prefers-color-scheme: dark)').matches
 }
-export function applyTheme(){
-  if(S.theme==='auto')document.documentElement.removeAttribute('data-theme')
-  else document.documentElement.setAttribute('data-theme',S.theme)
+function applyTheme(){
+  document.documentElement.setAttribute('data-theme',effectiveDark()?'dark':'light')
 }
 export function toggleTheme(){
   S.theme=effectiveDark()?'light':'dark';applyTheme()
@@ -133,14 +148,13 @@ export function toggleTheme(){
   toast(S.theme==='dark'?'已切换深色模式':'已切换浅色模式','','info')
 }
 
-/* ---------- auth / polling ---------- */
 let pollTimer=null,uptimeTimer=null
 export function showAuth(){
   S.authed=false; S.modal=null; S.addOpen=false; S.stale=false
   document.body.style.overflow=''
   stopPolling()
 }
-export function showApp(){ S.authed=true; startPolling() }
+function showApp(){ S.authed=true; startPolling() }
 export async function initAuth(){
   applyTheme()
   window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change',applyTheme)
@@ -183,7 +197,7 @@ export async function refreshStatus(){
     if(seq!==statusSeq)return
     S.status=(st&&typeof st==='object')?st:null
     S.webPort=S.status?.webPort||S.webPort; S.proxyPort=S.status?.proxyPort||S.proxyPort
-    S.stale=false; S.lastOkAt=Date.now()
+    S.stale=false
     const curId=S.status?.currentAccount?.id??null
     const activeId=S.accounts.find(a=>a.active)?.id??null
     // 重新授权标记/切回计划变化时立即刷账号列表，标记出现与清除都不等 15 秒轮询
@@ -195,14 +209,14 @@ export async function refreshStatus(){
     throw e
   }
 }
-export async function refreshAccounts(){
+async function refreshAccounts(){
   const seq=++accountsSeq
   const list=await api('/api/accounts')
   if(seq!==accountsSeq)return
   lastAccountsAt=Date.now()
   S.accounts=(Array.isArray(list)?list:[]).filter(a=>a&&typeof a==='object').map(mapAccount)
 }
-export async function refreshAll(){
+async function refreshAll(){
   loadLanIp(); loadSubKey()
   await Promise.all([refreshStatus(),refreshAccounts(),
     ...(S.logLive?[refreshLogs()]:[])])
@@ -228,7 +242,6 @@ function stopPolling(){
   pollTimer=null;uptimeTimer=null
 }
 
-/* ---------- status helpers ---------- */
 export function exitText(){
   const l=S.status?.exitLocation
   if(!l||!l.country)return '—'
@@ -260,18 +273,17 @@ export async function warpAction(btn,label,path,okMsg){
   finally{S.busy=false;restore()}
 }
 
-/* ---------- accounts ---------- */
-export function mapAccount(a){
+function mapAccount(a){
   const type=TYPE_OF[a.type]||'free'; let detail,meta
   if(type==='zero'){ detail=(a.team||'').includes('.')?a.team:(a.team+'.cloudflareaccess.com')
     meta=a.pending?'待授权':'设备已注册 · MASQUE' }
   else if(type==='plus'){ detail='License '+(a.license_key||'••••••'); meta='WARP+ License Key 已保存' }
   else { detail='WARP Free · 自动注册'; meta='无需凭据 · 适合临时备用' }
-  return {id:a.id,name:a.name,type,rawType:a.type,detail,meta,
+  return {id:a.id,name:a.name,type,detail,meta,
     active:!!a.current,pending:!!a.pending,
     // Team 检测全部正常 = 正常使用，不显示重新授权标记/按钮（后端也会清标记）
     authSuspect:!!a.authSuspect&&!(a.current&&a.teamCheck&&a.teamCheck.ok===true),
-    enabled:a.enabled!==0,teamCheck:a.teamCheck||null}
+    teamCheck:a.teamCheck||null}
 }
 export function teamSummary(a){
   const tc=a.teamCheck
@@ -302,7 +314,6 @@ export async function recheckAccount(a,btn){
   }catch(e){toast('Team 检测失败',e.message,'error')}
   finally{rechecking.delete(a.id);restore()}
 }
-/* switch / reauth 共用：needsAuth 打开现有 pendingAuth 授权弹窗粘贴回调 */
 function handleAuthResult(target,r,win,{okTitle,failTitle}){
   if(r&&r.needsAuth&&r.authUrl){
     S.pendingAuth={accountId:target.id,name:target.name,team:target.detail,authLink:r.authUrl}
@@ -333,7 +344,6 @@ export function switchAccount(target,btn){
   return accountAuthAction(target,btn,{path:'/api/accounts/'+target.id+'/switch',label:'切换中…',
     okTitle:'已切换到 '+target.name,failTitle:'切换失败'})
 }
-/* 手动重新授权：只有用户点击才走，自动流程永不触发 */
 export function reauthAccount(target,btn){
   return accountAuthAction(target,btn,{path:'/api/accounts/'+target.id+'/reauth',label:'重新授权中…',
     okTitle:'已重新授权并切换到 '+target.name,failTitle:'重新授权失败'})
@@ -384,16 +394,14 @@ export function deleteAccount(a,btn){
       finally{restore()} }})
 }
 
-/* ---------- add account ---------- */
-export function teamDomainOf(raw){
+function teamDomainOf(raw){
   let t=String(raw||'').trim().replace(/^https?:\/\//i,'').replace(/\/.*$/,'')
   if(t&&!t.includes('.'))t+='.cloudflareaccess.com'
   return t
 }
 export async function submitAdd({name,team,license},btn){
   if(S.addBusy)return
-  const rawType={zero:'zero_trust',free:'consumer',plus:'warp_plus'}[S.addType]
-  const body={type:rawType,name}
+  const body={type:TYPE[S.addType].raw,name}
   if(S.addType==='zero'){
     if(!team){toast('请填写团队名','例如 your-team','error');return}
     body.team=team.replace(/\.cloudflareaccess\.com$/i,'')
@@ -442,13 +450,12 @@ export async function submitCallback(val,btn){
   return true
 }
 
-/* ---------- logs：响应式数组增量 append，key=id 稳定，已有节点不重渲染 ---------- */
 let refreshingLogs=false
 function parseLogTime(v){
   return new Date(typeof v==='number'?v:Number(v)) // 后端 epoch 毫秒
 }
 export const freshLogIds = new Set()
-export async function refreshLogs(){
+async function refreshLogs(){
   if(refreshingLogs)return
   refreshingLogs=true
   try{
@@ -485,18 +492,17 @@ export async function clearLogs(btn){
   finally{restore()}
 }
 
-/* ---------- client subscription ---------- */
 export const CFG_META={
-  clash:{file:'vh-warp-clash.yaml',name:'Clash Meta',
+  clash:{name:'Clash Meta',badge:'推荐',desc:'MetaCubeX meta-rules-dat 规则集（.mrs）：国内直连、国外代理、广告拦截，YAML 订阅。',
     note:'<b>导入：</b>Clash Verge / FlClash 等客户端里新建远程订阅，粘贴订阅地址。规则集来源 <span class="mono">MetaCubeX/meta-rules-dat</span>，经 jsDelivr CDN <span class="mono">cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/</span> 加速（国内可达，不走 GitHub 直连），客户端每 24 小时自动更新。'},
-  singbox:{file:'vh-warp-sing-box.json',name:'sing-box',
+  singbox:{name:'sing-box',desc:'SagerNet sing-geosite / sing-geoip 规则集（.srs）：国内直连、国外代理，JSON 订阅。',
     note:'<b>导入：</b>sing-box 客户端（1.11+）添加远程配置，粘贴订阅地址。规则集来源 <span class="mono">SagerNet/sing-geosite</span> 与 <span class="mono">sing-geoip</span>（.srs），经 jsDelivr CDN <span class="mono">cdn.jsdelivr.net/gh/SagerNet/</span> 加速（国内可达，不走 GitHub 直连），自动更新。'},
-  shadowrocket:{file:'vh-warp-shadowrocket.conf',name:'Shadowrocket',
+  shadowrocket:{name:'Shadowrocket',desc:'Loyalsoldier surge-rules 远程规则集：国内直连、国外代理、广告拦截，.conf 订阅。',
     note:'<b>导入：</b>Shadowrocket「配置」页右上角 + 添加订阅，粘贴订阅地址并启用。规则集来源 <span class="mono">Loyalsoldier/surge-rules</span>，经 jsDelivr CDN <span class="mono">cdn.jsdelivr.net/gh/Loyalsoldier/surge-rules@release/</span> 加速（国内可达，不走 GitHub 直连）的远程 RULE-SET。'},
-  surge:{file:'vh-warp-surge.conf',name:'Surge',
+  surge:{name:'Surge',desc:'Loyalsoldier surge-rules 远程规则集：RULE-SET 自动分流，.conf 订阅。',
     note:'<b>导入：</b>Surge「配置」里从 URL 下载配置，粘贴订阅地址并设为当前配置。规则集来源 <span class="mono">Loyalsoldier/surge-rules</span>，经 jsDelivr CDN <span class="mono">cdn.jsdelivr.net/gh/Loyalsoldier/surge-rules@release/</span> 加速（国内可达，不走 GitHub 直连）的远程 RULE-SET。'},
 }
-export function validIPv4(s){
+function validIPv4(s){
   const m=/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(String(s).trim())
   return !!m&&m.slice(1).every(n=>+n<=255&&String(+n)===n.replace(/^0+(?=\d)/,''))
 }
@@ -507,12 +513,11 @@ export function validHost(s){
 let cfgIpSaveTimer=null,cfgIpSavePromise=null
 function saveCfgIp(){
   clearTimeout(cfgIpSaveTimer)
-  S.cfgIpSaving=true
   cfgIpSavePromise=new Promise(resolve=>{
     cfgIpSaveTimer=setTimeout(async()=>{
       try{ await api('/api/settings/lan-ip',{method:'POST',body:{ip:S.cfg.ip,auto:S.cfg.ipAuto}}) }
       catch(e){ toast('局域网 IP 保存失败','订阅节点 IP 可能与页面不一致：'+e.message,'error') }
-      finally{ S.cfgIpSaving=false; resolve() }
+      finally{ resolve() }
     },600)
   })
   return cfgIpSavePromise
@@ -526,7 +531,7 @@ export function setCfgIp(v){
 export function followAccessIp(){
   S.cfg.ip=accessHost(); S.cfg.ipAuto=true; saveCfgIp()
 }
-export async function loadLanIp(){
+async function loadLanIp(){
   try{ const r=await api('/api/settings/lan-ip')
     if(r&&r.auto!==false){ S.cfg.ipAuto=true; S.cfg.ip=accessHost(); if(r.ip!==S.cfg.ip)saveCfgIp() }
     else if(r&&validHost(r.ip||'')){ S.cfg.ipAuto=false; S.cfg.ip=r.ip }
@@ -541,7 +546,6 @@ export function importUrl(){
     default: return 'clash://install-config?url='+encodeURIComponent(url)+'&name='+name
   }
 }
-/* 订阅地址：key 即凭证，只在局域网内可达；节点名随出口动态更新 */
 export async function loadSubKey(){
   try{ const r=await api('/api/settings/subscription')
     if(r&&r.key){S.subKey=r.key;S.subKeyError=false}
@@ -558,11 +562,11 @@ export async function resetSubKey(){
   const r=await api('/api/settings/subscription/reset',{method:'POST',body:{}})
   if(r&&r.key)S.subKey=r.key
   return S.subKey
-}export function accessHost(){
+}
+export function accessHost(){
   const h=(typeof location!=='undefined'&&location.hostname)||''
   return (!h||h==='localhost'||h==='::1')?'127.0.0.1':h
 }
-
 
 export async function loadProxyAuth(){
   try{ const r=await api('/api/settings/proxy-auth')

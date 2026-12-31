@@ -5,8 +5,8 @@ import { dirname } from "node:path";
 // 数据库 v2 全新创建（新文件名 vh-warp-v2.db），不读不改旧库文件。
 // 账号状态（当前/待授权/疑似失效/切回重试）全部落在 accounts 列，settings 只存全局设置；
 // 流量只存按设备一张表，小时柱与总量由它求和，不再双写总量表。
-const SCHEMA_VERSION = 2;
 const dbPath = process.env.DB_PATH || "/data/vh-warp-v2.db";
+export const dataDir = dirname(dbPath);
 // Docker 健康检查每 60s 以 --healthcheck 另起一个进程，只 fetch /healthz。
 // 它绝不能打开真实库：模块加载时的建表/清理 DELETE 会与主进程抢写锁，
 // busy_timeout 为 0 时主进程探活写入撞锁抛 SQLITE_BUSY 且无人捕获，进程直接退出循环重启。
@@ -83,7 +83,7 @@ CREATE TABLE IF NOT EXISTS reconnect_events (
   at INTEGER NOT NULL
 ) STRICT;
 CREATE INDEX IF NOT EXISTS idx_reconnect_at ON reconnect_events(at);
-PRAGMA user_version=${SCHEMA_VERSION};
+PRAGMA user_version=2;
 `);
 // 历史桶只保留近 48 小时，查询窗口为近 24 小时。启动清一次 + 每小时定时清，
 // 长跑不清理会让表/WAL 无上限增长。
@@ -99,16 +99,14 @@ if (!isHealthcheck) {
   (t as any).unref?.();
 }
 
-export const BUCKET_MS = 10 * 60 * 1000;
-export function bucketStart(t = Date.now()) { return Math.floor(t / BUCKET_MS) * BUCKET_MS; }
+const BUCKET_MS = 10 * 60 * 1000;
+function bucketStart(t = Date.now()) { return Math.floor(t / BUCKET_MS) * BUCKET_MS; }
 
 // 探活点：每 10 分钟一桶。桶内 bad 粘性保留（失败过就红），
 // none（断开）覆盖 ok，ok 覆盖 none（恢复连接后转绿）。
-export function recordProbeBucket(state: "ok" | "bad" | "none", ms: number | null = null, t = Date.now()) {
-  try { recordProbeBucketInner(state, ms, t); } catch {} // 统计点丢一个无妨，绝不拖垮进程
-}
-function recordProbeBucketInner(state: "ok" | "bad" | "none", ms: number | null, t: number) {
-  const b = bucketStart(t);
+export function recordProbeBucket(state: "ok" | "bad" | "none", ms: number | null = null) {
+  try {
+  const b = bucketStart();
   const cur = db.query("SELECT state, ms FROM probe_buckets WHERE bucket_start=?").get(b) as any;
   let next = state;
   if (cur?.state === "bad" && state !== "bad") next = "bad";
@@ -116,10 +114,11 @@ function recordProbeBucketInner(state: "ok" | "bad" | "none", ms: number | null,
   db.query(`INSERT INTO probe_buckets(bucket_start,state,ms) VALUES(?,?,?)
     ON CONFLICT(bucket_start) DO UPDATE SET state=excluded.state, ms=excluded.ms`)
     .run(b, next, nextMs);
+  } catch {} // 统计点丢一个无妨，绝不拖垮进程
 }
-export interface ProbeDot { at: number; state: "ok" | "bad" | "none"; ms: number | null }
-export function probeDots24h(now = Date.now()): ProbeDot[] {
-  const last = bucketStart(now);
+interface ProbeDot { at: number; state: "ok" | "bad" | "none"; ms: number | null }
+export function probeDots24h(): ProbeDot[] {
+  const last = bucketStart();
   const first = last - 143 * BUCKET_MS;
   const rows = db.query("SELECT bucket_start,state,ms FROM probe_buckets WHERE bucket_start>=? AND bucket_start<=?")
     .all(first, last) as any[];
@@ -145,27 +144,27 @@ export function addTrafficBatch(perClient: [string, number, number][], t = Date.
     }
   })();
 }
-// 近 24 小时按整点小时聚合（24 根柱，最后一根为当前小时）
-export function trafficHourly24h(now = Date.now()) {
-  const hourMs = 3600 * 1000;
-  const lastHour = Math.floor(now / hourMs) * hourMs;
-  const firstHour = lastHour - 23 * hourMs;
-  const rows = db.query(`SELECT CAST(bucket_start/${hourMs} AS INTEGER)*${hourMs} AS h,
+// 近 24 小时窗口：整点小时对齐，最后一根为当前小时；小时柱与按设备共用同一窗口
+const HOUR_MS = 3600 * 1000;
+function trafficWindow() {
+  const lastHour = Math.floor(Date.now() / HOUR_MS) * HOUR_MS;
+  return { first: lastHour - 23 * HOUR_MS, end: lastHour + HOUR_MS };
+}
+export function trafficHourly24h() {
+  const { first, end } = trafficWindow();
+  const rows = db.query(`SELECT CAST(bucket_start/${HOUR_MS} AS INTEGER)*${HOUR_MS} AS h,
       COALESCE(SUM(down_bytes),0) AS d, COALESCE(SUM(up_bytes),0) AS u
-    FROM traffic_buckets WHERE bucket_start>=? AND bucket_start<? GROUP BY h`).all(firstHour, lastHour + hourMs) as any[];
+    FROM traffic_buckets WHERE bucket_start>=? AND bucket_start<? GROUP BY h`).all(first, end) as any[];
   const map = new Map(rows.map(r => [r.h, r]));
   return Array.from({ length: 24 }, (_, i) => {
-    const at = firstHour + i * hourMs; const r = map.get(at);
+    const at = first + i * HOUR_MS; const r = map.get(at);
     return { at, down: r?.d || 0, up: r?.u || 0 };
   });
 }
-// 近 24 小时每台设备用量（与小时柱同一窗口起点）
-export function clientTraffic24h(now = Date.now()) {
-  const hourMs = 3600 * 1000;
-  const firstHour = Math.floor(now / hourMs) * hourMs - 23 * hourMs;
-  const lastHour = Math.floor(now / hourMs) * hourMs;
+export function clientTraffic24h() {
+  const { first, end } = trafficWindow();
   const rows = db.query(`SELECT ip, COALESCE(SUM(down_bytes),0) AS d, COALESCE(SUM(up_bytes),0) AS u
-    FROM traffic_buckets WHERE bucket_start>=? AND bucket_start<? GROUP BY ip`).all(firstHour, lastHour + hourMs) as any[];
+    FROM traffic_buckets WHERE bucket_start>=? AND bucket_start<? GROUP BY ip`).all(first, end) as any[];
   return new Map(rows.map(r => [r.ip, { down: r.d, up: r.u }]));
 }
 export function getDeviceAliases(): Map<string, string> {
@@ -173,16 +172,15 @@ export function getDeviceAliases(): Map<string, string> {
   return new Map(rows.map(r => [r.ip, r.name]));
 }
 export function setDeviceAlias(ip: string, name: string) {
-  if (!ip || typeof ip !== "string" || ip.length > 64) return;
-  name = String(name || "").trim().slice(0, 40);
   if (!name) { db.query("DELETE FROM device_aliases WHERE ip=?").run(ip); return; }
   db.query(`INSERT INTO device_aliases(ip,name) VALUES(?,?)
     ON CONFLICT(ip) DO UPDATE SET name=excluded.name`).run(ip, name);
 }
-export function recordReconnect(t = Date.now()) {
-  try { db.query("INSERT INTO reconnect_events(at) VALUES(?)").run(t); } catch {}
+export function recordReconnect() {
+  try { db.query("INSERT INTO reconnect_events(at) VALUES(?)").run(Date.now()); } catch {}
 }
-export function reconnectStats24h(now = Date.now()) {
+export function reconnectStats24h() {
+  const now = Date.now();
   const r = db.query("SELECT COUNT(*) AS c, MAX(at) AS last FROM reconnect_events WHERE at>? AND at<=?")
     .get(now - 24 * 3600 * 1000, now) as any;
   return { count: r.c as number, lastAt: (r.last as number) || null };
@@ -197,7 +195,7 @@ export function setSetting(key: string, value: string) {
 }
 
 // 日志：内存环形缓冲 1000 条（页面实时看），SQLite 只存关键事件（warn/error），防写放大
-export interface LogEntry { id: number; level: string; message: string; created_at: number }
+interface LogEntry { id: number; level: string; message: string; created_at: number }
 const RING_MAX = 1000;
 const ring: LogEntry[] = [];
 let ringSeq = 0;
@@ -224,9 +222,8 @@ export function log(level: string, message: string) {
   }
   console.log(`[${level}] ${message}`);
 }
-export function getLogs(limit = 200): LogEntry[] {
-  const n = Number.isFinite(limit) ? Math.floor(limit) : 200;
-  return ring.slice(-Math.max(1, Math.min(n, RING_MAX)));
+export function getLogs(limit: number): LogEntry[] {
+  return ring.slice(-limit);
 }
 export function clearLogs() {
   ring.length = 0;
@@ -247,7 +244,7 @@ export function getAccount(id: number): Account | null {
 }
 
 // ---------- 账号状态（accounts 列，唯一索引保证至多一个当前/待授权） ----------
-export interface AccountState {
+interface AccountState {
   currentAccountId: number | null;
   pendingAccountId: number | null;
   authSuspectAccountId: number | null;
@@ -256,29 +253,26 @@ export interface AccountState {
   retryRounds: number;
 }
 export function loadAccountState(): AccountState {
-  const cur = db.query("SELECT id FROM accounts WHERE is_current=1").get() as any;
-  const pen = db.query("SELECT id FROM accounts WHERE pending_auth=1").get() as any;
-  const sus = db.query("SELECT id FROM accounts WHERE auth_suspect=1").get() as any;
-  const ret = db.query("SELECT id,retry_at,retry_rounds FROM accounts WHERE retry_at IS NOT NULL OR retry_rounds>0").get() as any;
+  const r = db.query(`SELECT
+    MAX(CASE WHEN is_current=1 THEN id END) AS cur,
+    MAX(CASE WHEN pending_auth=1 THEN id END) AS pen,
+    MAX(CASE WHEN auth_suspect=1 THEN id END) AS sus,
+    MAX(CASE WHEN retry_at IS NOT NULL OR retry_rounds>0 THEN id END) AS ret,
+    MAX(retry_at) AS retry_at, MAX(retry_rounds) AS retry_rounds FROM accounts`).get() as any;
   return {
-    currentAccountId: cur?.id ?? null,
-    pendingAccountId: pen?.id ?? null,
-    authSuspectAccountId: sus?.id ?? null,
-    retryAccountId: ret?.id ?? null,
-    retryAt: ret?.retry_at ?? null,
-    retryRounds: ret?.retry_rounds ?? 0,
+    currentAccountId: r.cur ?? null,
+    pendingAccountId: r.pen ?? null,
+    authSuspectAccountId: r.sus ?? null,
+    retryAccountId: r.ret ?? null,
+    retryAt: r.retry_at ?? null,
+    retryRounds: r.retry_rounds ?? 0,
   };
 }
-export function setCurrentAccount(id: number | null) {
+// 唯一标记列（当前/待授权）参数化落库：先清旧标记再设新标记，事务保证至多一个
+export function setAccountFlag(col: "is_current" | "pending_auth", id: number | null) {
   db.transaction(() => {
-    db.query("UPDATE accounts SET is_current=0 WHERE is_current=1").run();
-    if (id !== null) db.query("UPDATE accounts SET is_current=1 WHERE id=?").run(id);
-  })();
-}
-export function setPendingAccount(id: number | null) {
-  db.transaction(() => {
-    db.query("UPDATE accounts SET pending_auth=0 WHERE pending_auth=1").run();
-    if (id !== null) db.query("UPDATE accounts SET pending_auth=1 WHERE id=?").run(id);
+    db.query(`UPDATE accounts SET ${col}=0 WHERE ${col}=1`).run();
+    if (id !== null) db.query(`UPDATE accounts SET ${col}=1 WHERE id=?`).run(id);
   })();
 }
 // 疑似失效标记与切回重试计划整体落库（至多一个账号带标记、一个账号待切回）

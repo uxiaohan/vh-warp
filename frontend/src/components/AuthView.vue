@@ -1,9 +1,7 @@
 <template>
 <section id="auth">
   <div class="card auth-card">
-    <div class="logo-mark" aria-hidden="true">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M3 5c3 6 6 9 9 14 3-5 6-8 9-14"/><path d="M7.5 5c1.6 3.4 3 5.6 4.5 8 1.5-2.4 2.9-4.6 4.5-8" opacity=".45"/></svg>
-    </div>
+    <div class="logo-mark" aria-hidden="true" v-html="IC.logo"></div>
     <h1>Vh-Warp 管理台</h1>
     <p class="sub">{{ setup?'首次访问，请设置管理员密码后进入管理台。':'登录后管理你的 WARP 局域网代理节点。' }}</p>
     <form class="auth-form" novalidate @submit.prevent="submit">
@@ -26,12 +24,12 @@
       </div>
       <button type="submit" class="btn btn-primary" ref="submitBtn">
         <span>{{ setup?'设置密码并进入':'进入管理台' }}</span>
-        <svg class="arr" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
+        <span v-html="IC.arrowRight"></span>
       </button>
     </form>
   </div>
   <div class="auth-foot">
-    <span class="pill"><span class="dot" style="background:var(--ok)"></span>Web <span class="mono">{{ S.webPort }}</span></span>
+    <span class="pill"><span class="dot ok"></span>Web <span class="mono">{{ S.webPort }}</span></span>
     <span class="pill">代理 <span class="mono">{{ S.proxyPort }}</span> · SOCKS5 + HTTP</span>
   </div>
 </section>

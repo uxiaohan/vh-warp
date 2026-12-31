@@ -4,3 +4,9 @@ frontend/dist
 data
 *.log
 .DS_Store
+DESIGN*.md
+docs
+scripts
+.github
+README.md
+LICENSE

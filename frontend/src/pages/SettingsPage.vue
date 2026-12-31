@@ -36,7 +36,7 @@
               <button v-for="c in clients" :key="c.id" type="button" class="client-card"
                 :class="{active:S.cfg.client===c.id}" role="radio" :aria-checked="S.cfg.client===c.id"
                 @click="S.cfg.client=c.id">
-                <span class="cc-check"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg></span>
+                <span class="cc-check" v-html="IC.check"></span>
                 <span class="cc-name">{{ c.name }} <span v-if="c.badge" class="badge free">{{ c.badge }}</span></span>
                 <span class="cc-desc">{{ c.desc }}</span>
               </button>
@@ -59,21 +59,21 @@
 
           <div class="cfg-actions">
             <button type="button" class="btn btn-primary" @click="importSub">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m0 0 4-4m-4 4-4-4"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>
+              <span v-html="IC.import"></span>
               一键导入 {{ CFG_META[S.cfg.client].name }}
             </button>
             <button type="button" class="btn btn-ghost" @click="copySub">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="12" height="12" rx="2.5"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+              <span v-html="IC.copy"></span>
               复制订阅地址
             </button>
             <button type="button" class="btn btn-ghost" @click="resetKey">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36M21 3v6h-6"/></svg>
+              <span v-html="IC.refresh"></span>
               重置 key
             </button>
           </div>
 
           <p class="cfg-note">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="12" cy="12" r="9.2"/><path d="M12 11v6M12 7.5V8"/></svg>
+            <span v-html="IC.info"></span>
             <span v-html="CFG_META[S.cfg.client].note"></span>
           </p>
         </div>
@@ -129,7 +129,7 @@
       <div class="card panel pw-panel">
         <div class="pw-layout">
           <aside class="pw-aside">
-            <span class="pw-key-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="7.5" cy="15.5" r="4.5"/><path d="m11 12 9.5-9.5M17 6l3 3M14.5 8.5l2.5 2.5"/></svg></span>
+            <span class="pw-key-ic" v-html="IC.key"></span>
             <h4>管理员密码</h4>
             <p>登录管理台使用的密码。建议使用至少 12 位、字母与数字混合的口令，不要与其他服务共用。</p>
             <p class="pw-force-note">修改成功后将强制退出，需用新密码重新登录。</p>
@@ -181,12 +181,7 @@ import { ref, computed, watch, onMounted } from 'vue'
 import Segmented from '../components/Segmented.vue'
 import { S, IC, CFG_META, subUrl, importUrl, resetSubKey, loadSubKey, validHost, setCfgIp, flushCfgIp, accessHost, followAccessIp, copyRaw, toast, api, btnLoading, confirmModal, showAuth, loadProxyAuth, saveProxyAuth } from '../store.js'
 
-const clients=[
-  {id:'clash',name:'Clash Meta',badge:'推荐',desc:'MetaCubeX meta-rules-dat 规则集（.mrs）：国内直连、国外代理、广告拦截，YAML 订阅。'},
-  {id:'singbox',name:'sing-box',desc:'SagerNet sing-geosite / sing-geoip 规则集（.srs）：国内直连、国外代理，JSON 订阅。'},
-  {id:'shadowrocket',name:'Shadowrocket',desc:'Loyalsoldier surge-rules 远程规则集：国内直连、国外代理、广告拦截，.conf 订阅。'},
-  {id:'surge',name:'Surge',desc:'Loyalsoldier surge-rules 远程规则集：RULE-SET 自动分流，.conf 订阅。'},
-]
+const clients=Object.entries(CFG_META).map(([id,m])=>({id,...m}))
 const ipInput=ref(S.cfg.ip)
 watch(()=>S.cfg.ip,v=>{ if(document.activeElement?.id!=='cfg-ip')ipInput.value=v })
 function onIp(e){ ipInput.value=e.target.value; setCfgIp(e.target.value.trim()) }
@@ -195,17 +190,18 @@ function cfgGuard(){
   toast('先填对局域网 IP','例如 192.168.1.10','error')
   document.querySelector('#cfg-ip')?.focus(); return false
 }
+async function subGuard(action){
+  if(!cfgGuard())return false
+  if(!S.subKey){toast(S.subKeyError?'订阅 key 加载失败':'订阅 key 生成中',S.subKeyError?'点订阅地址下方「点此重试」':'稍等一秒再'+action,'error');return false}
+  await flushCfgIp(); return true
+}
 async function importSub(){
-  if(!cfgGuard())return
-  if(!S.subKey){toast(S.subKeyError?'订阅 key 加载失败':'订阅 key 生成中',S.subKeyError?'点订阅地址下方「点此重试」':'稍等一秒再导入','error');return}
-  await flushCfgIp()
+  if(!await subGuard('导入'))return
   toast('正在唤起 '+CFG_META[S.cfg.client].name,'未安装或没反应时，复制订阅地址手动导入','info')
   window.location.href=importUrl()
 }
 async function copySub(){
-  if(!cfgGuard())return
-  if(!S.subKey){toast(S.subKeyError?'订阅 key 加载失败':'订阅 key 生成中',S.subKeyError?'点订阅地址下方「点此重试」':'稍等一秒再复制','error');return}
-  await flushCfgIp()
+  if(!await subGuard('复制'))return
   copyRaw(subUrl(),()=>toast('订阅地址已复制',CFG_META[S.cfg.client].name+' · 粘贴到客户端添加订阅即可'))
 }
 function resetKey(){
@@ -213,7 +209,6 @@ function resetKey(){
     onOk:async()=>{ try{ await resetSubKey(); toast('key 已重置','旧订阅地址已失效，请复制新地址重新导入','warn') }
       catch(e){ toast('重置失败',e.message,'error') } }})
 }
-/* terminal proxy commands */
 const termOs=ref('macos')
 const termProto=ref('http'), copiedIdx=ref(-1)
 const TERM_OS_NAME={macos:'Mac',windows:'Windows',linux:'Linux'}
@@ -236,7 +231,6 @@ function copyCmd(c,i){
     toast('命令已复制',TERM_OS_NAME[termOs.value]+' · '+c.shell+' · '+(termProto.value==='socks5'?'SOCKS5':'HTTP')+' 协议，粘贴到终端回车即可')
   })
 }
-/* change password：成功后后端吊销全部 session，前端强制回登录页 */
 const pwOld=ref(''),pwNew=ref(''),pwConfirm=ref('')
 const showOld=ref(false),showNew=ref(false),showConfirm=ref(false)
 const rules=computed(()=>({
@@ -269,8 +263,6 @@ async function changePw(e){
   finally{restore()}
 }
 
-
-/* proxy auth */
 const paUser=ref(''),paPass=ref(''),paSaving=ref(false)
 const paStateText=computed(()=>!S.proxyAuth.loaded?'认证状态未加载，保存前请确认后端可达'
   :S.proxyAuth.hasPassword?('已启用认证 · 用户名 '+S.proxyAuth.username+'，客户端连接代理时需填用户名密码')

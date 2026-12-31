@@ -1,10 +1,10 @@
 // AES-GCM 加密存储：主密钥为数据卷内随机密钥文件（600 权限），
 // 不由管理员密码派生，容器重启未登录前也能做 CF 配置检查。
 import { existsSync, readFileSync, writeFileSync, chmodSync, mkdirSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
+import { dataDir } from "./db";
 
-const dbPath = process.env.DB_PATH || "/data/vh-warp-v2.db";
-const keyPath = process.env.MASTER_KEY_PATH || join(dirname(dbPath), "master.key");
+const keyPath = join(dataDir, "master.key");
 
 let keyPromise: Promise<CryptoKey> | null = null;
 function loadKey(): Promise<CryptoKey> {
@@ -20,7 +20,7 @@ function loadKey(): Promise<CryptoKey> {
       }
     } else {
       raw = Buffer.from(crypto.getRandomValues(new Uint8Array(32)));
-      mkdirSync(dirname(keyPath), { recursive: true });
+      mkdirSync(dataDir, { recursive: true });
       writeFileSync(keyPath, raw.toString("base64"), { mode: 0o600 });
       try { chmodSync(keyPath, 0o600); } catch {}
     }
@@ -32,13 +32,10 @@ function loadKey(): Promise<CryptoKey> {
 }
 
 const PREFIX = "enc:v1:";
-// 严格格式才算密文：明文恰以 enc:v1: 开头但不符合 iv:ct 结构时按明文处理，不误判
 const ENC_RE = /^enc:v1:[A-Za-z0-9+/=]+:[A-Za-z0-9+/=]+$/;
-export function isEncrypted(v: string): boolean { return !!v && ENC_RE.test(v); }
 
 export async function encryptSecret(plain: string): Promise<string> {
   if (!plain) return "";
-  if (isEncrypted(plain)) return plain;
   try {
     const key = await loadKey();
     const iv = crypto.getRandomValues(new Uint8Array(12));
@@ -51,8 +48,7 @@ export async function encryptSecret(plain: string): Promise<string> {
 }
 
 export async function decryptSecret(stored: string): Promise<string> {
-  if (!stored) return "";
-  if (!isEncrypted(stored)) return stored; // 旧明文兼容，读后由调用方回写加密
+  if (!stored || !ENC_RE.test(stored)) return "";
   try {
     const [, , ivB64, ctB64] = stored.split(":");
     const key = await loadKey();

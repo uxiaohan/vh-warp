@@ -7,10 +7,10 @@
   </div>
   <div class="log-tools">
     <div class="log-search">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>
+      <span v-html="IC.search"></span>
       <input class="input" v-model="query" placeholder="搜索日志内容…">
     </div>
-    <div style="display:flex;gap:8px;flex-wrap:wrap">
+    <div class="log-filters">
       <button v-for="f in filters" :key="f.v" class="chip" :class="{active:filter===f.v}" @click="filter=f.v">{{ f.label }}</button>
     </div>
     <div class="live-row"><span>实时</span>
@@ -19,19 +19,17 @@
     <button class="btn btn-ghost btn-sm toggle-btn" :class="{active:autoScroll}" type="button" :aria-pressed="autoScroll" @click="setAutoScroll(!autoScroll,true)">
       <span v-html="autoScroll?IC.pause:IC.scrollDown"></span><span>{{ autoScroll?'暂停自动滚动':'开启自动滚动' }}</span>
     </button>
-    <button class="btn btn-ghost btn-sm" style="height:44px;border-radius:999px" @click="download">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12M6 11l6 6 6-6M4 21h16"/></svg>导出
+    <button class="btn btn-ghost btn-sm toggle-btn" @click="download">
+      <span v-html="IC.download"></span>导出
     </button>
-    <button class="btn btn-ghost btn-sm" style="height:44px;border-radius:999px" @click="askClear">清空</button>
+    <button class="btn btn-ghost btn-sm toggle-btn" @click="askClear">清空</button>
   </div>
   <div class="term-wrap">
     <div class="term">
       <div class="term-head"><i></i><i></i><i></i><span class="mono"><span class="hide-m">vh-warp — </span>warp-svc.log</span>
         <span class="scroll-state" :class="{paused:!autoScroll}"><i></i><span>{{ autoScroll?'自动滚动中':'已暂停' }}</span></span>
         <span class="mono log-count">{{ filtered.length }} / {{ S.logs.length }} 行</span></div>
-      <!-- 响应式数组增量 append + key=id：已有行节点不重渲染、不闪；新行从底部进入，
-           自动滚动开启时平滑滚到底部，已有日志整体被顶上去 -->
-      <div class="term-body" id="log-body" ref="bodyEl" @scroll="onScroll">
+            <div class="term-body" id="log-body" ref="bodyEl" @scroll="onScroll">
         <div v-if="!filtered.length" class="log-empty">没有匹配的日志</div>
         <div v-for="l in filtered" :key="l.id" class="log-line" :class="{fresh:freshLogIds.has(l.id)}" :data-id="l.id">
           <span class="log-time">{{ l.time }}</span><span class="log-lv" :class="l.level">[{{ l.level }}]</span><span class="log-msg" v-html="linkify(l.message)"></span>
@@ -39,7 +37,6 @@
       </div>
     </div>
     <button class="jump-latest" :class="{show:!autoScroll&&unseen>0}" type="button" @click="setAutoScroll(true,false)">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v13M6 11l6 6 6-6M5 21h14"/></svg>
       <span>{{ unseen>0?unseen+' 条新日志 · 回到最新':'回到最新日志' }}</span>
     </button>
   </div>
@@ -63,8 +60,6 @@ function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&l
 function linkify(msg){
   return esc(msg).replace(/(https?:\/\/[^\s<]+)/g,'<a class="log-link" href="$1" target="_blank" rel="noopener noreferrer">$1</a>')
 }
-/* 平滑顶升：新日志 append 后，用 rAF 缓动把 scrollTop 推到底部，
-   已有日志整体平滑上移，新日志从底部进入；不跳、不闪 */
 function smoothToBottom(){
   const body=bodyEl.value; if(!body)return
   const start=body.scrollTop, end=body.scrollHeight-body.clientHeight

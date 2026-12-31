@@ -1,14 +1,12 @@
 import { Hono } from "hono";
 import { getCookie, setCookie, deleteCookie } from "hono/cookie";
 import { serveStatic } from "hono/bun";
-import { db, getSetting, setSetting, log, getLogs, clearLogs, listAccounts, getAccount, setDeviceAlias, setCurrentAccount, setPendingAccount } from "./db";
+import { db, getSetting, setSetting, log, getLogs, clearLogs, listAccounts, getAccount, setDeviceAlias, setAccountFlag, probeDots24h, reconnectStats24h } from "./db";
 import { encryptSecret, decryptSecret } from "./crypto";
-import { startProxy, connectionsSnapshot, flushProxyTraffic } from "./proxy";
-import * as proxyMod from "./proxy";
-import * as warpMod from "./warp";
+import { startProxy, connectionsSnapshot, flushProxyTraffic, setProxyGate, setProxyAuth } from "./proxy";
 import { buildExitLocation } from "./exit-location";
 import { buildSubscription, SUB_CLIENTS, SUB_CONTENT_TYPE, SUB_FILENAME, type SubClient } from "./subscription";
-import { state, ensureSvc, checkResolvConf, connectWarp, disconnectWarp, restartWarp, switchAccount, startScheduler, probe, submitRegistrationToken, activateAccount, reauthAccount, teamCheck, startTrafficSampler, sampleTraffic, warpSvcPid, probeStats, probeDots, reconnectStats } from "./warp";
+import { state, ensureSvc, checkResolvConf, connectWarp, disconnectWarp, restartWarp, startScheduler, probe, submitRegistrationToken, activateAccount, reauthAccount, teamCheck, startTrafficSampler, warpSvcPid, probeStats, isSwitching, deleteRegistrationBackup, shutdownWarp } from "./warp";
 
 function parsePort(name: string, fallback: number): number {
   const raw = process.env[name];
@@ -141,12 +139,7 @@ function validHost(s: string) {
   return validIPv4(v) || (/^(?=.{1,253}$)[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?)*$/.test(v) && !v.includes(".."));
 }
 function lanIpAuto() {
-  const a = getSetting("lan_ip_auto", "");
-  if (a === "1") return true;
-  if (a === "0") return false;
-  // 旧版本没存过 auto：只填过默认 127.0.0.1 的视为跟随，手填过真实 IP 的视为固定
-  const ip = getSetting("lan_ip", "127.0.0.1") || "127.0.0.1";
-  return ip === "127.0.0.1";
+  return getSetting("lan_ip_auto", "1") === "1"; // 默认跟随访问地址
 }
 function subHost(c: any) {
   if (!lanIpAuto()) return getSetting("lan_ip", "127.0.0.1") || "127.0.0.1";
@@ -202,34 +195,30 @@ app.post("/api/auth/change-password", async (c) => {
 
 // ---------- 状态 ----------
 app.get("/api/status", async (c) => {
-  sampleTraffic(); // 状态请求时现算，保证总量/小时柱与按设备同一时刻对齐
-  const recStats = reconnectStats();
+  const recStats = reconnectStats24h();
   const acc = state.currentAccountId ? getAccount(state.currentAccountId) : null;
   return c.json({
     available: state.available, connected: state.connected, warpOn: state.warpOn, warpValue: state.warpValue,
-    exitIp: state.exitIp, colo: state.colo, loc: state.loc, gateway: state.gateway,
+    exitIp: state.exitIp, gateway: state.gateway,
     // 出口国家：只用 trace loc 国家 + colo 机房，不用 IP 数据库
     exitLocation: buildExitLocation(state.loc, state.colo),
     currentAccount: acc ? { id: acc.id, name: acc.name, type: acc.type, team: acc.team } : null,
     // 运行时长 = 隧道建立起；未连接为 0
     connectedSince: state.connectedSince,
-    uptimeSec: state.connected && state.connectedSince ? Math.floor((Date.now() - state.connectedSince) / 1000) : 0,
-    processUptimeSec: Math.floor((Date.now() - state.startedAt) / 1000),
     autoRecoveries: recStats.count,
     lastReconnectAt: recStats.lastAt,
-    failStreak: state.failStreak, failThreshold: 3,
+    failStreak: state.failStreak,
     manualDisconnected: state.manualDisconnected,
-    probeDots: probeDots(),
+    probeDots: probeDots24h(),
     traffic: state.traffic, // 代理计数口径：速率/总量/每小时，与按设备合计一致
     connections: connectionsSnapshot(), // 当前连接：总数 + 按来源 IP 聚合（条数/在线起/24h用量/设备名）
     warpSvcPid: await warpSvcPid(),
-    arch: `${process.platform}/${process.arch}`, platform: process.platform, cpuArch: process.arch,
+    arch: `${process.platform}/${process.arch}`,
     lastProbeAt: state.lastProbeAt, lastProbeOk: state.lastProbeOk,
-    probeHistory: state.probeHistory, probeStats: probeStats(),
-    // 横幅修复：已连通时强制不报 allFailed
+    probeStats: probeStats(),
+    // 已连通时强制不报 allFailed
     allFailed: state.connected && state.warpOn ? false : state.allFailed,
-    rssMb: state.rssMb,
-    probeMs: state.probeMs, pendingAccountId: state.pendingAccountId,
+    probeMs: state.probeMs,
     authSuspectAccountId: state.authSuspectAccountId,
     retryAccountId: state.retryAccountId, retryAt: state.retryAt, retryRounds: state.retryRounds,
     webPort: WEB_PORT, proxyPort: PROXY_PORT,
@@ -259,6 +248,13 @@ const isStr = (v: any, max: number) => typeof v === "string" && v.length <= max;
 function validTeam(v: any): boolean {
   return typeof v === "string" && v.length >= 1 && v.length <= 100 &&
     /^[A-Za-z0-9][A-Za-z0-9.-]*$/.test(v) && !v.includes("..");
+}
+// 账号字段校验（添加/修改共用），返回错误文案或 null
+function validateAccountFields(b: any): string | null {
+  if (b.name !== undefined && !isStr(b.name, 64)) return "名称不合法（最多 64 字）";
+  if (b.team !== undefined && b.team !== "" && !validTeam(b.team)) return "团队名不合法";
+  if (b.license_key !== undefined && b.license_key !== "" && !isStr(b.license_key, 512)) return "License 不合法";
+  return null;
 }
 function maskAccount(a: any) {
   const { is_current, pending_auth, auth_suspect, retry_at, retry_rounds, ...rest } = a;
@@ -301,10 +297,8 @@ app.post("/api/accounts", async (c) => {
   const b = await c.req.json().catch(() => ({}));
   if (!["zero_trust", "consumer", "warp_plus"].includes(b.type))
     return c.json({ error: "类型必填" }, 400);
-  if (b.name !== undefined && !isStr(b.name, 64)) return c.json({ error: "名称不合法（最多 64 字）" }, 400);
-  if (b.team !== undefined && b.team !== "" && !validTeam(b.team)) return c.json({ error: "团队名不合法" }, 400);
-  if (b.license_key !== undefined && b.license_key !== "" && !isStr(b.license_key, 512))
-    return c.json({ error: "License 不合法" }, 400);
+  const invalid = validateAccountFields(b);
+  if (invalid) return c.json({ error: invalid }, 400);
   if (b.type === "zero_trust" && !b.team) return c.json({ error: "Zero Trust 需填团队名" }, 400);
   // 名称可选，留空自动命名
   if (!String(b.name || "").trim()) {
@@ -344,10 +338,8 @@ app.put("/api/accounts/:id", async (c) => {
   const b = await c.req.json().catch(() => ({}));
   const acc = getAccount(id);
   if (!acc) return c.json({ error: "账号不存在" }, 404);
-  if (b.name !== undefined && !isStr(b.name, 64)) return c.json({ error: "名称不合法（最多 64 字）" }, 400);
-  if (b.team !== undefined && b.team !== "" && !validTeam(b.team)) return c.json({ error: "团队名不合法" }, 400);
-  if (b.license_key !== undefined && b.license_key !== "" && !isStr(b.license_key, 512))
-    return c.json({ error: "License 不合法" }, 400);
+  const invalid = validateAccountFields(b);
+  if (invalid) return c.json({ error: invalid }, 400);
   if (b.priority !== undefined && !(Number.isSafeInteger(b.priority) && b.priority >= 0 && b.priority <= 10000))
     return c.json({ error: "优先级不合法" }, 400);
   const isCurrent = state.currentAccountId === id;
@@ -370,12 +362,12 @@ app.put("/api/accounts/:id", async (c) => {
 app.delete("/api/accounts/:id", async (c) => {
   const id = parseId(c.req.param("id"));
   if (id === null) return c.json({ error: "账号 id 不合法" }, 400);
-  if ((warpMod as any).isSwitching?.()) return c.json({ error: "账号切换进行中，请稍后再删除" }, 409);
+  if (isSwitching()) return c.json({ error: "账号切换进行中，请稍后再删除" }, 409);
   if (!getAccount(id)) return c.json({ error: "账号不存在" }, 404);
   const wasCurrent = state.currentAccountId === id;
   db.query("DELETE FROM accounts WHERE id=?").run(id);
   // 手动删除账号才删该账号自己的配置备份；删失败只记日志不阻塞
-  try { (warpMod as any).deleteRegistrationBackup?.(id); } catch (e: any) { log("error", `删除账号 id=${id} 配置备份失败: ${e?.message || e}`); }
+  deleteRegistrationBackup(id);
   if (state.authSuspectAccountId === id) state.authSuspectAccountId = null;
   if (state.retryAccountId === id) { state.retryAccountId = null; state.retryAt = null; state.retryRounds = 0; }
   if (state.pendingAccountId === id) state.pendingAccountId = null;
@@ -435,7 +427,7 @@ app.post("/api/settings/proxy-auth", async (c) => {
   const pw = typeof password === "string" ? password : "";
   if (!u && !pw) {
     setSetting("proxy_username", ""); setSetting("proxy_password_enc", "");
-    (proxyMod as any).setProxyAuth?.("", "");
+    setProxyAuth("", "");
     log("info", "代理认证已关闭（无密码）");
     return c.json({ ok: true, username: "", hasPassword: false });
   }
@@ -444,7 +436,7 @@ app.post("/api/settings/proxy-auth", async (c) => {
   if (pw.length > 128 || /[\u0000-\u001f\u007f,]/.test(pw)) return c.json({ error: "密码不合法（最多 128 字，不能含逗号/控制字符）" }, 400);
   setSetting("proxy_username", u);
   setSetting("proxy_password_enc", await encryptSecret(pw));
-  (proxyMod as any).setProxyAuth?.(u, pw);
+  setProxyAuth(u, pw);
   log("info", "代理认证已更新，立即生效");
   return c.json({ ok: true, username: u, hasPassword: true });
 });
@@ -476,12 +468,12 @@ if (process.argv.includes("--healthcheck")) {
 }
 checkResolvConf();
 // 代理门禁：隧道未连通/手动断开时拒绝转发，杜绝 fail-open 直连泄漏
-(proxyMod as any).setProxyGate?.(() => state.connected && !state.manualDisconnected);
+setProxyGate(() => state.connected && !state.manualDisconnected);
 startProxy(PROXY_PORT);
 {
   const u = getSetting("proxy_username", "");
   const pw = u ? await decryptSecret(getSetting("proxy_password_enc", "")) : "";
-  (proxyMod as any).setProxyAuth?.(u, pw);
+  setProxyAuth(u, pw);
   if (u && !pw) log("error", "代理认证用户名已设置但密码解密失败，代理将拒绝所有认证请求，请重新设置代理密码");
 }
 await ensureSvc();
@@ -490,13 +482,13 @@ const savedId = state.currentAccountId;
 // 待授权账号同时是当前账号 = 授权早已完成、标记残留，启动即自愈
 if (state.pendingAccountId && state.pendingAccountId === savedId) {
   state.pendingAccountId = null;
-  setPendingAccount(null);
+  setAccountFlag("pending_auth", null);
 }
 const savedAcc = savedId ? getAccount(savedId) : null;
 const first = (savedAcc?.enabled ? savedAcc : null) || listAccounts().find(a => a.enabled);
 if (first && first.id !== savedId) { // 禁用账号不连接，落到第一个启用账号
   state.currentAccountId = first.id;
-  setCurrentAccount(first.id);
+  setAccountFlag("is_current", first.id);
 }
 if (state.available && first && !state.manualDisconnected) connectWarp(first).catch(() => {});
 startScheduler();
@@ -511,10 +503,7 @@ async function gracefulShutdown(sig: string) {
   log("info", `收到 ${sig}，优雅退出中`);
   setTimeout(() => process.exit(0), 5000).unref?.();
   try { flushProxyTraffic(); } catch {}
-  try {
-    if ((warpMod as any).shutdownWarp) await (warpMod as any).shutdownWarp();
-    else await disconnectWarp(true);
-  } catch {}
+  try { await shutdownWarp(); } catch {}
   try { flushProxyTraffic(); } catch {}
   process.exit(0);
 }

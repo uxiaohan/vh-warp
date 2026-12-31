@@ -1,18 +1,13 @@
 <template>
-<!-- 弹窗点空白 / Esc 不关闭，只能点 X 关闭（无取消按钮） -->
 <div class="overlay" :class="{open:S.addOpen}" role="dialog" aria-modal="true" aria-labelledby="add-modal-title">
   <div class="modal wide" ref="modalEl">
     <div class="add-modal-head">
-      <div class="m-icon" aria-hidden="true">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M19 8v6M22 11h-6"/></svg>
-      </div>
+      <div class="m-icon" aria-hidden="true" v-html="IC.userPlus"></div>
       <div class="am-title">
         <h3 id="add-modal-title">添加账号<span class="badge" :class="S.addType">{{ TYPE[S.addType].label }}</span></h3>
         <p>{{ sub }}</p>
       </div>
-      <button class="modal-close" type="button" aria-label="关闭添加账号弹窗" :disabled="S.addBusy" @click="close">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
-      </button>
+      <button class="modal-close" type="button" aria-label="关闭添加账号弹窗" :disabled="S.addBusy" @click="close" v-html="IC.x"></button>
     </div>
     <form v-if="!S.pendingAuth" class="add-form" novalidate @submit.prevent="submit">
       <div class="field">
@@ -21,7 +16,7 @@
           <button type="button" class="select-btn" aria-haspopup="listbox" :aria-expanded="selectOpen" aria-labelledby="add-type-label"
             @click.stop="selectOpen=!selectOpen">
             <span class="sel-main"><span class="badge" :class="S.addType">{{ TYPE[S.addType].label }}</span><span>{{ TYPE[S.addType].name }}</span></span>
-            <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
+            <span class="chev" v-html="IC.chevDown"></span>
           </button>
           <div class="select-menu" role="listbox">
             <button v-for="(t,k) in TYPE" :key="k" type="button" class="select-opt"
@@ -45,30 +40,29 @@
         </div>
         <div v-else class="field">
           <label>注册方式</label>
-          <div class="pill ok" style="align-self:flex-start"><span class="dot"></span>自动注册，无需填写凭据</div>
+          <div class="pill ok pill-start"><span class="dot"></span>自动注册，无需填写凭据</div>
           <span class="hint">点添加即自动注册并切换过去。</span>
         </div>
       </div>
       <div class="field">
-        <label for="add-name">账号名称 <span style="color:var(--ink3);font-weight:400">（可选，留空自动命名）</span></label>
+        <label for="add-name">账号名称 <span class="label-note">（可选，留空自动命名）</span></label>
         <input class="input" id="add-name" v-model="name" placeholder="例如：公司团队 / 备用免费号">
       </div>
       <button type="submit" class="btn btn-primary add-submit" :disabled="S.addBusy">
         <span v-if="S.addBusy" class="spinner"></span><span>{{ S.addBusy?'添加中…':(S.addType==='zero'?'添加并打开授权链接':'添加并切换到此账号') }}</span>
-        <svg v-if="S.addType==='zero'" class="arr" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17 17 7M8 7h9v9"/></svg>
-        <svg v-else class="arr" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
+        <span v-html="S.addType==='zero'?IC.arrowUpRight:IC.arrowRight"></span>
       </button>
       <p class="add-note">{{ note }}</p>
     </form>
 
     <div v-else class="callback-box">
-      <h4>完成授权<span class="pill warn" style="height:22px;font-size:11px"><span class="dot"></span>待授权</span></h4>
+      <h4>完成授权<span class="pill sm warn"><span class="dot"></span>待授权</span></h4>
       <p class="cb-desc">在新标签页登录 Cloudflare 并确认授权；授权后浏览器会跳转到 <span class="mono">com.cloudflare.warp://…</span>，把<b>整条链接复制</b>粘贴到下方提交，提交后自动切换到 <b>{{ S.pendingAuth.name }}</b>。</p>
       <div class="link-card">
         <span class="l-label">Cloudflare 授权链接（已在新标签页打开）</span>
         <a class="mono" :href="S.pendingAuth.authLink" target="_blank" rel="noopener noreferrer">{{ S.pendingAuth.authLink }}</a>
         <div class="l-actions">
-          <a class="btn btn-ghost btn-sm" :href="S.pendingAuth.authLink" target="_blank" rel="noopener noreferrer" style="text-decoration:none">重新打开授权链接</a>
+          <a class="btn btn-ghost btn-sm link-btn" :href="S.pendingAuth.authLink" target="_blank" rel="noopener noreferrer">重新打开授权链接</a>
           <button type="button" class="btn btn-ghost btn-sm" @click="copyText(S.pendingAuth.authLink,'授权链接')">复制链接</button>
         </div>
       </div>
