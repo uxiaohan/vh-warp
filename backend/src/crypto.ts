@@ -3,7 +3,7 @@
 import { existsSync, readFileSync, writeFileSync, chmodSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 
-const dbPath = process.env.DB_PATH || "/data/vh-warp.db";
+const dbPath = process.env.DB_PATH || "/data/vh-warp-v2.db";
 const keyPath = process.env.MASTER_KEY_PATH || join(dirname(dbPath), "master.key");
 
 let keyPromise: Promise<CryptoKey> | null = null;

@@ -1,43 +1,19 @@
 import { Database } from "bun:sqlite";
-import { mkdirSync, chmodSync, existsSync, renameSync } from "node:fs";
-import { dirname, basename, join } from "node:path";
+import { mkdirSync, chmodSync } from "node:fs";
+import { dirname } from "node:path";
 
-// 数据库结构 v2（user_version=2），不兼容旧版：
-// 启动发现旧库（user_version<2）自动改名备份后全新建库，需重新设置管理员密码与账号。
+// 数据库 v2 全新创建（新文件名 vh-warp-v2.db），不读不改旧库文件。
 // 账号状态（当前/待授权/疑似失效/切回重试）全部落在 accounts 列，settings 只存全局设置；
 // 流量只存按设备一张表，小时柱与总量由它求和，不再双写总量表。
 const SCHEMA_VERSION = 2;
-const dbPath = process.env.DB_PATH || "/data/vh-warp.db";
+const dbPath = process.env.DB_PATH || "/data/vh-warp-v2.db";
 // Docker 健康检查每 60s 以 --healthcheck 另起一个进程，只 fetch /healthz。
 // 它绝不能打开真实库：模块加载时的建表/清理 DELETE 会与主进程抢写锁，
 // busy_timeout 为 0 时主进程探活写入撞锁抛 SQLITE_BUSY 且无人捕获，进程直接退出循环重启。
 // 健康检查进程改用内存库走完模块初始化，不碰磁盘上的库文件。
 const isHealthcheck = process.argv.includes("--healthcheck");
 
-function backupOldDatabase() {
-  // 先只读探版本：文件存在且 user_version<2 才备份；>2 是更新版本写的库，报错退出不乱动
-  if (!existsSync(dbPath)) return;
-  const probe = new Database(dbPath, { readonly: true });
-  let version = 0;
-  try { version = (probe.query("PRAGMA user_version").get() as any)?.user_version ?? 0; }
-  finally { probe.close(); }
-  if (version === SCHEMA_VERSION) return;
-  if (version > SCHEMA_VERSION)
-    throw new Error(`数据库版本 v${version} 高于本程序支持的 v${SCHEMA_VERSION}，拒绝打开以免损坏数据（${dbPath}）`);
-  const d = new Date();
-  const pad = (n: number) => String(n).padStart(2, "0");
-  const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
-  const backup = join(dirname(dbPath), `${basename(dbPath)}.bak-${stamp}`);
-  for (const suffix of ["", "-wal", "-shm"]) {
-    if (existsSync(dbPath + suffix)) renameSync(dbPath + suffix, backup + suffix);
-  }
-  console.log(`[warn] 检测到旧版数据库（v${version}），已备份改名为 ${backup}，将全新创建 v${SCHEMA_VERSION} 数据库，需重新设置管理员密码与账号`);
-}
-
-if (!isHealthcheck) {
-  mkdirSync(dirname(dbPath), { recursive: true });
-  backupOldDatabase();
-}
+if (!isHealthcheck) mkdirSync(dirname(dbPath), { recursive: true });
 let _db: Database;
 try {
   _db = new Database(isHealthcheck ? ":memory:" : dbPath, { create: true });

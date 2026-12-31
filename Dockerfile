@@ -23,7 +23,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 WORKDIR /app
 COPY --from=builder /build/vh-warp ./vh-warp
 COPY --from=builder /build/frontend/dist ./frontend/dist
-ENV TZ=Asia/Shanghai DB_PATH=/data/vh-warp.db FRONTEND_DIST=/app/frontend/dist WEB_PORT=61116 PROXY_PORT=61111
+ENV TZ=Asia/Shanghai DB_PATH=/data/vh-warp-v2.db FRONTEND_DIST=/app/frontend/dist WEB_PORT=61116 PROXY_PORT=61111
 EXPOSE 61111 61116
 HEALTHCHECK --interval=60s --timeout=15s --retries=3 --start-period=60s \
   CMD ["/app/vh-warp", "--healthcheck"]

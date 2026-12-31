@@ -119,11 +119,11 @@ warp-svc 崩溃指数退避拉起；全部账号失败持续重试并在状态�
 
 | 文件 | 内容 |
 | --- | --- |
-| `data/vh-warp.db` | 账号与容灾顺序、设置、关键日志、探活 / 流量 10 分钟桶、重连记录（SQLite） |
+| `data/vh-warp-v2.db` | 账号与容灾顺序、设置、关键日志、探活 / 流量 10 分钟桶、重连记录（SQLite） |
 | `data/master.key` | 密钥加密主密钥（600），删了 WARP+ 密钥需重填 |
 | `data/warp/` | WARP 注册状态，删了要重新浏览器授权 |
 
-忘记密码：停容器删 `data/vh-warp.db` 中 `admin_password_hash` 行，或删整个 `data` 目录，重启重新设密。无后门。
+忘记密码：停容器删 `data/vh-warp-v2.db` 中 `admin_password_hash` 行，或删整个 `data` 目录，重启重新设密。无后门。
 
 ## ⚠️ 注意事项
 
