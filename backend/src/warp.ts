@@ -1,6 +1,7 @@
 import { log, listAccounts, getAccount, getSetting, setSetting, recordProbeBucket, probeDots24h, trafficHourly24h, recordReconnect, reconnectStats24h, type Account } from "./db";
 import { decryptSecret } from "./crypto";
-import { existsSync, readFileSync, accessSync, constants as fsConstants } from "node:fs";
+import { existsSync, readFileSync, accessSync, constants as fsConstants, cpSync, mkdirSync, readdirSync, rmSync, statSync } from "node:fs";
+import { join } from "node:path";
 import { lookup } from "node:dns/promises";
 import { proxyCounters } from "./proxy";
 
@@ -45,6 +46,10 @@ export interface WarpState {
   probeMs: number;
   socksOk: boolean | null; // 最近一轮 SOCKS 转发结果（不单独判定隧道死活）
   pendingAccountId: number | null;
+  authSuspectAccountId: number | null; // 多次切回/重连失败，提示用户手动重新授权（自动流程绝不重注册）
+  retryAccountId: number | null; // 容灾切走后待切回重试的账号
+  retryAt: number | null; // 下次切回重试时间戳
+  retryRounds: number; // 已失败的切回/单账号重连轮数
 }
 
 export const state: WarpState = {
@@ -52,6 +57,10 @@ export const state: WarpState = {
   currentAccountId: null, startedAt: Date.now(),
   lastProbeAt: "", lastProbeOk: false, probeHistory: [], failStreak: 0, allFailed: false,
   rssMb: 0, probeMs: 0, socksOk: null, pendingAccountId: null,
+  authSuspectAccountId: parseInt(getSetting("auth_suspect_account_id", "0")) || null,
+  retryAccountId: parseInt(getSetting("retry_account_id", "0")) || null,
+  retryAt: parseInt(getSetting("retry_at", "0")) || null,
+  retryRounds: parseInt(getSetting("retry_rounds", "0")) || 0,
   colo: "", loc: "", gateway: "", connectedSince: null, autoRecoveries: reconnectStats24h().count, traffic: null, manualDisconnected: getSetting("manual_disconnected") === "1",
 };
 
@@ -167,6 +176,122 @@ export function extractAuthUrl(out: string): string {
   return m.find(u => /cloudflareaccess|warp/i.test(u)) || m[0] || "";
 }
 
+
+// ---------- 切回重试 / 疑似授权失效标记（持久化 settings，重启不丢） ----------
+// 核心原则：注册是资产，自动流程永远不删注册/不重新注册/不弹授权；
+// 多次失败只标记 authSuspect 提示用户，重新授权只能用户手动触发。
+function persistRetry() {
+  setSetting("auth_suspect_account_id", state.authSuspectAccountId ? String(state.authSuspectAccountId) : "");
+  setSetting("retry_account_id", state.retryAccountId ? String(state.retryAccountId) : "");
+  setSetting("retry_at", state.retryAt ? String(state.retryAt) : "");
+  setSetting("retry_rounds", String(state.retryRounds || 0));
+}
+export function getRetryState() {
+  return { authSuspectAccountId: state.authSuspectAccountId, retryAccountId: state.retryAccountId,
+    retryAt: state.retryAt, retryRounds: state.retryRounds };
+}
+// 账号连接/探活成功即恢复正常状态：清标记、轮数与切回计划
+export function clearAuthSuspect(accountId: number) {
+  let changed = false;
+  if (state.authSuspectAccountId === accountId) { state.authSuspectAccountId = null; changed = true; }
+  if (state.retryAccountId === accountId) {
+    state.retryAccountId = null; state.retryAt = null; state.retryRounds = 0; changed = true;
+  }
+  if (changed) { persistRetry(); log("info", `账号 id=${accountId} 已恢复正常，清除重新授权提示与切回重试`); }
+}
+function scheduleRetry(accountId: number, rounds: number) {
+  state.retryAccountId = accountId;
+  state.retryRounds = rounds;
+  state.retryAt = Date.now() + (rounds >= 3 ? 60 : 30) * 60 * 1000;
+  if (rounds >= 3) state.authSuspectAccountId = accountId;
+  persistRetry();
+  log("warn", `账号 id=${accountId} 将在 ${rounds >= 3 ? 60 : 30} 分钟后切回重试（已失败 ${rounds} 轮）${rounds >= 3 ? "，已标记可能需要重新授权" : ""}`);
+}
+
+// ---------- 注册备份/恢复 ----------
+// warp-svc 同时只有一个注册；切走前备份、切回恢复，免重新授权。
+// 目录可注入便于测试；复制失败不删原注册、不删已有备份。
+export interface RegistrationDirs { stateDir?: string; backupDir?: string }
+const warpStateDir = (o?: RegistrationDirs) => o?.stateDir || process.env.WARP_STATE_DIR || "/var/lib/cloudflare-warp";
+const regBackupRoot = (o?: RegistrationDirs) => o?.backupDir || process.env.WARP_REG_BACKUP_DIR || "/data/registrations";
+function dirHasFiles(dir: string): boolean {
+  try {
+    for (const e of readdirSync(dir, { withFileTypes: true })) {
+      if (e.isFile()) return true;
+      if (e.isDirectory() && dirHasFiles(join(dir, e.name))) return true;
+    }
+  } catch {}
+  return false;
+}
+export function hasRegistrationBackup(accountId: number, o?: RegistrationDirs): boolean {
+  return dirHasFiles(join(regBackupRoot(o), String(accountId)));
+}
+function copyDirContents(src: string, dst: string) {
+  mkdirSync(dst, { recursive: true });
+  for (const e of readdirSync(src, { withFileTypes: true })) {
+    cpSync(join(src, e.name), join(dst, e.name), { recursive: true, force: true });
+  }
+}
+function clearDirContents(dir: string) {
+  mkdirSync(dir, { recursive: true });
+  for (const e of readdirSync(dir)) rmSync(join(dir, e), { recursive: true, force: true });
+}
+// 备份：先复制到临时目录成功后才替换旧备份，失败保留旧备份与原注册
+export function backupRegistration(accountId: number, o?: RegistrationDirs): boolean {
+  const src = warpStateDir(o);
+  const root = regBackupRoot(o);
+  const dst = join(root, String(accountId));
+  if (!dirHasFiles(src)) { log("warn", `注册备份跳过：状态目录为空或不存在 ${src}`); return false; }
+  const tmp = join(root, `.tmp-${accountId}-${Date.now()}`);
+  try {
+    mkdirSync(root, { recursive: true });
+    copyDirContents(src, tmp);
+    if (!dirHasFiles(tmp)) throw new Error("备份复制后为空");
+    rmSync(dst, { recursive: true, force: true });
+    cpSync(tmp, dst, { recursive: true });
+    rmSync(tmp, { recursive: true, force: true });
+    log("info", `账号 id=${accountId} 注册已备份到 ${dst}`);
+    return true;
+  } catch (e: any) {
+    try { rmSync(tmp, { recursive: true, force: true }); } catch {}
+    log("error", `账号 id=${accountId} 注册备份失败（原注册与旧备份保留）: ${e?.message || e}`);
+    return false;
+  }
+}
+// 恢复：先把备份复制到暂存目录校验，再替换状态目录内容（状态目录可能是挂载点，不能 rename 本体）
+export function restoreRegistration(accountId: number, o?: RegistrationDirs): boolean {
+  const src = join(regBackupRoot(o), String(accountId));
+  const dst = warpStateDir(o);
+  if (!dirHasFiles(src)) { log("warn", `注册恢复跳过：账号 id=${accountId} 无备份 ${src}`); return false; }
+  const tmp = join(regBackupRoot(o), `.restore-${accountId}-${Date.now()}`);
+  try {
+    copyDirContents(src, tmp);
+    if (!dirHasFiles(tmp)) throw new Error("暂存复制后为空");
+    clearDirContents(dst);
+    copyDirContents(tmp, dst);
+    rmSync(tmp, { recursive: true, force: true });
+    log("info", `账号 id=${accountId} 注册已从备份恢复`);
+    return true;
+  } catch (e: any) {
+    try { rmSync(tmp, { recursive: true, force: true }); } catch {}
+    log("error", `账号 id=${accountId} 注册恢复失败（备份保留）: ${e?.message || e}`);
+    return false;
+  }
+}
+
+// 手动删除账号时才删该账号自己的配置备份；自动流程永不调用
+export function deleteRegistrationBackup(accountId: number, o?: RegistrationDirs): boolean {
+  const dir = join(regBackupRoot(o), String(accountId));
+  try {
+    rmSync(dir, { recursive: true, force: true });
+    log("info", `账号 id=${accountId} 注册配置备份已删除`);
+    return true;
+  } catch (e: any) {
+    log("error", `账号 id=${accountId} 注册配置备份删除失败: ${e?.message || e}`);
+    return false;
+  }
+}
+
 export async function registerAccount(acc: Account): Promise<{ ok: boolean; authUrl: string; error: string; warning: string }> {
   if (!state.available) return { ok: false, authUrl: "", error: "WARP 客户端不可用", warning: "" };
   const del = await warpCli(["registration", "delete"], 15000);
@@ -275,6 +400,10 @@ export async function submitRegistrationToken(tokenUrl: string): Promise<boolean
     const r = await warpCli(["registration", "token", tokenUrl], 30000);
     log(r.code === 0 ? "info" : "error", `注册令牌提交: code=${r.code}${r.code !== 0 ? " " + r.out.slice(0, 200) : ""}`);
     if (r.code !== 0) return false;
+    // 授权完成的新注册只更新该账号自己的配置备份
+    await stopSvcInner();
+    backupRegistration(acc.id);
+    await ensureSvc();
     const res = await applyGlobalModeAndConnect();
     if (!res.ok) {
       // 令牌可能已被消费，保留 pending 并如实报错，用户需重新走授权
@@ -287,6 +416,7 @@ export async function submitRegistrationToken(tokenUrl: string): Promise<boolean
     state.pendingAccountId = null;
     setSetting("pending_account_id", "");
     state.manualDisconnected = false; setSetting("manual_disconnected", "0");
+    clearAuthSuspect(acc.id);
     log("info", `账号 ${acc.name} 授权完成并已连接`);
     return true;
   });
@@ -294,60 +424,139 @@ export async function submitRegistrationToken(tokenUrl: string): Promise<boolean
 }
 
 export interface ConnectResult { ok: boolean; needsAuth: boolean; authUrl: string; error: string; warning: string }
+export interface ConnectOptions { allowRegister?: boolean; forceRegister?: boolean }
 
-// 调用方已持锁。复用注册失败降级强制重注册一次；ZT 待授权返回 needsAuth 并设 pending。
-async function connectWarpInner(acc?: Account, forceRegister = false): Promise<ConnectResult> {
+// 停 warp-svc 并等退出（注册备份/恢复换文件前必须停）
+async function stopSvcInner(): Promise<void> {
+  const proc = svcProc;
+  if (!proc) return;
+  svcStopping = proc;
+  try { proc.kill(); } catch {}
+  const exited = await Promise.race([proc.exited.then(() => true), Bun.sleep(5000).then(() => false)]);
+  if (!exited) {
+    log("warn", "warp-svc 5s 内未退出，发送 SIGKILL");
+    try { proc.kill(9); } catch {}
+    await Promise.race([proc.exited, Bun.sleep(3000)]);
+  }
+  if (svcProc === proc) svcProc = null;
+  svcStopping = null;
+}
+// 覆盖当前注册前先备份（停 svc 复制、再拉起）；备份失败只告警不阻断手动流程
+async function backupCurrentRegistration(): Promise<void> {
+  const regId = parseInt(getSetting("registered_account_id", "0")) || null;
+  if (!regId || !dirHasFiles(warpStateDir())) return;
+  await stopSvcInner();
+  backupRegistration(regId);
+  await ensureSvc();
+}
+// 切到有备份的账号：备份当前注册 -> 停 svc -> 恢复目标备份 -> 拉起。失败安全退回。
+async function swapRegistration(targetId: number): Promise<boolean> {
+  const regId = parseInt(getSetting("registered_account_id", "0")) || null;
+  await stopSvcInner();
+  if (regId && regId !== targetId && dirHasFiles(warpStateDir())) {
+    if (!backupRegistration(regId)) {
+      log("error", `当前账号 id=${regId} 注册备份失败，取消切换以免丢失注册`);
+      await ensureSvc();
+      return false;
+    }
+  }
+  if (!restoreRegistration(targetId)) {
+    // 恢复失败：尽量把原注册恢复回去，不留半成品状态
+    if (regId && regId !== targetId && hasRegistrationBackup(regId)) restoreRegistration(regId);
+    await ensureSvc();
+    return false;
+  }
+  await ensureSvc();
+  return true;
+}
+
+// 调用方已持锁。
+// allowRegister=false（自动路径）：只复用现有注册或恢复备份，绝不 registration delete/new。
+// allowRegister=true（手动添加/切换/重新授权）：无注册无备份时才注册，ZT 返回 needsAuth 设 pending。
+async function connectWarpInner(acc?: Account, opts: ConnectOptions = {}): Promise<ConnectResult> {
+  const allowRegister = opts.allowRegister === true;
+  const forceRegister = opts.forceRegister === true && allowRegister;
   const fail = (error: string): ConnectResult => ({ ok: false, needsAuth: false, authUrl: "", error, warning: "" });
   if (!state.available) return fail("WARP 客户端不可用");
   state.manualDisconnected = false; setSetting("manual_disconnected", "0");
   if (!acc) {
     const res = await applyGlobalModeAndConnect();
+    if (res.ok && state.currentAccountId) clearAuthSuspect(state.currentAccountId);
     return { ok: res.ok, needsAuth: false, authUrl: "", error: res.error, warning: "" };
   }
+  let warning = "";
   const tryRegister = async (): Promise<ConnectResult | null> => {
+    await backupCurrentRegistration(); // 注册会删旧注册，先备份当前账号的
     const reg = await registerAccount(acc);
+    warning = reg.warning;
     if (acc.type === "zero_trust" && reg.authUrl) {
       state.pendingAccountId = acc.id;
       setSetting("pending_account_id", String(acc.id));
       log("warn", `账号 ${acc.name} 需要浏览器授权，已设为待授权`);
-      return { ok: false, needsAuth: true, authUrl: reg.authUrl, error: "", warning: reg.warning };
+      return { ok: false, needsAuth: true, authUrl: reg.authUrl, error: "", warning };
     }
     if (!reg.ok) return fail(reg.error || "注册失败");
-    return null; // 注册完成，继续连接
+    // 新注册只覆盖该账号自己的配置备份，其他账号备份不动
+    await stopSvcInner();
+    backupRegistration(acc.id);
+    await ensureSvc();
+    return null;
   };
-  const reuse = !forceRegister
-    && getSetting("registered_account_id") === String(acc.id)
-    && await hasRegistration();
-  let warning = "";
-  if (reuse) {
+  const isCurrentReg = getSetting("registered_account_id") === String(acc.id) && await hasRegistration();
+  if (!forceRegister && isCurrentReg) {
     log("info", `复用已有注册: ${acc.name}`);
+  } else if (!forceRegister && hasRegistrationBackup(acc.id)) {
+    log("info", `恢复注册备份: ${acc.name}`);
+    if (!(await swapRegistration(acc.id))) return fail(`账号 ${acc.name} 注册备份恢复失败（原注册保留）`);
+    setSetting("registered_account_id", String(acc.id));
+    if (!(await hasRegistration())) {
+      log("warn", `账号 ${acc.name} 备份恢复后未检测到注册`);
+      if (!allowRegister) return fail(`账号 ${acc.name} 注册备份无效，自动流程不重新注册`);
+      const early = await tryRegister();
+      if (early) return early;
+    }
+  } else if (allowRegister) {
+    const early = await tryRegister();
+    if (early) return early;
   } else {
-    const early = await tryRegister();
-    if (early) return early;
+    log("warn", `账号 ${acc.name} 无现有注册也无备份，自动流程不重新注册，等待手动切换/重新授权`);
+    return fail(`账号 ${acc.name} 无注册无备份，自动流程不重新注册`);
   }
-  let res = await applyGlobalModeAndConnect();
-  if (!res.ok && reuse) {
-    // 复用的是坏注册（被禁用/过期/与 DB 不一致）：降级强制重注册一次再试
-    log("warn", `复用注册连接失败（${res.error}），降级强制重注册 ${acc.name} 后重试`);
-    await disconnectWarpInner();
-    const early = await tryRegister();
-    if (early) return early;
-    res = await applyGlobalModeAndConnect();
-  }
+  const res = await applyGlobalModeAndConnect();
   if (!res.ok) {
-    log("error", `连接失败: ${res.error}`);
+    // 复用/恢复后连接失败只记日志：可能是国内网络断联，绝不删注册逼重新授权
+    log("error", `连接失败（注册保留，不自动重新注册）: ${res.error}`);
     return { ...fail(res.error), warning };
   }
   state.currentAccountId = acc.id;
   setSetting("current_account_id", String(acc.id));
   setSetting("registered_account_id", String(acc.id));
   if (state.pendingAccountId === acc.id) { state.pendingAccountId = null; setSetting("pending_account_id", ""); }
+  clearAuthSuspect(acc.id);
   return { ok: true, needsAuth: false, authUrl: "", error: "", warning };
 }
 
-export async function connectWarp(acc?: Account, forceRegister = false): Promise<boolean> {
-  const r = await withWarpLock(() => connectWarpInner(acc, forceRegister));
+export async function connectWarp(acc?: Account, opts: ConnectOptions = {}): Promise<boolean> {
+  const r = await withWarpLock(() => connectWarpInner(acc, opts));
   return r?.ok === true;
+}
+
+// 手动重新授权：唯一强制重新注册入口（用户点击触发）
+export async function reauthAccount(id: number): Promise<{ ok: boolean; needsAuth: boolean; authUrl: string; error: string }> {
+  const acc = getAccount(id);
+  if (!acc) return { ok: false, needsAuth: false, authUrl: "", error: "账号不存在" };
+  if (!state.available) return { ok: false, needsAuth: false, authUrl: "", error: "WARP 客户端不可用" };
+  if (switching) return { ok: false, needsAuth: false, authUrl: "", error: "账号切换进行中" };
+  const done = await withWarpLock(async () => {
+    log("info", `手动重新授权: ${acc.name} (${acc.type})`);
+    await disconnectWarpInner();
+    const r = await connectWarpInner(acc, { allowRegister: true, forceRegister: true });
+    lastSwitchAt = Date.now();
+    if (r.ok) { clearAuthSuspect(acc.id); return { ok: true, needsAuth: false, authUrl: "", error: r.warning || "" }; }
+    if (r.needsAuth) return { ok: false, needsAuth: true, authUrl: r.authUrl, error: "" };
+    return { ok: false, needsAuth: false, authUrl: "", error: r.error };
+  });
+  return done ?? { ok: false, needsAuth: false, authUrl: "", error: "账号切换进行中" };
 }
 
 async function disconnectWarpInner(manual = false) {
@@ -380,28 +589,12 @@ export async function disconnectWarp(manual = false) {
 async function restartWarpInner(): Promise<boolean> {
   log("info", "重启 warp 服务");
   await disconnectWarpInner();
-  const proc = svcProc;
-  if (proc) {
-    svcStopping = proc;
-    try { proc.kill(); } catch {}
-    // 等旧进程真正退出（5s 超时升级 SIGKILL），绝不与旧进程并存拉新
-    const exited = await Promise.race([
-      proc.exited.then(() => true),
-      Bun.sleep(5000).then(() => false),
-    ]);
-    if (!exited) {
-      log("warn", "warp-svc 5s 内未退出，发送 SIGKILL");
-      try { proc.kill(9); } catch {}
-      await Promise.race([proc.exited, Bun.sleep(3000)]);
-    }
-    if (svcProc === proc) svcProc = null;
-    svcStopping = null;
-  }
+  await stopSvcInner(); // 等旧进程真正退出再拉新，绝不双开
   await ensureSvc();
   const acc = state.currentAccountId ? getAccount(state.currentAccountId)
     : listAccounts().find(a => a.enabled);
-  const r = await connectWarpInner(acc || undefined);
-  if (r.needsAuth) log("error", "重启后账号需要重新浏览器授权，隧道未连接");
+  const r = await connectWarpInner(acc || undefined, { allowRegister: false });
+  if (!r.ok) log("error", `重启后复用注册连接失败（不自动重新注册）: ${r.error}`);
   return r.ok;
 }
 
@@ -411,7 +604,7 @@ export async function restartWarp(): Promise<boolean> {
 }
 
 // 账号切换事务：切后探活，失败自动回滚旧账号；60 秒防抖
-export async function switchAccount(id: number, force = false): Promise<boolean> {
+export async function switchAccount(id: number, force = false, allowRegister = false): Promise<boolean> {
   const acc = getAccount(id);
   if (!acc) return false;
   if (switching) { log("warn", "账号切换进行中，忽略重复请求"); return false; }
@@ -423,7 +616,7 @@ export async function switchAccount(id: number, force = false): Promise<boolean>
     const prevId = state.currentAccountId;
     log("info", `切换账号: ${acc.name} (${acc.type})`);
     await disconnectWarpInner();
-    const r = await connectWarpInner(acc, true);
+    const r = await connectWarpInner(acc, { allowRegister });
     lastSwitchAt = Date.now();
     if (r.ok) return true;
     if (r.needsAuth) {
@@ -435,7 +628,7 @@ export async function switchAccount(id: number, force = false): Promise<boolean>
       const prev = getAccount(prevId);
       if (prev) {
         await disconnectWarpInner();
-        const back = await connectWarpInner(prev, true);
+        const back = await connectWarpInner(prev, { allowRegister: false });
         if (back.needsAuth) {
           log("error", `回滚到 ${prev.name} 需要重新浏览器授权，已设为待授权，隧道未连接`);
         } else {
@@ -628,6 +821,7 @@ export async function probe(): Promise<boolean> {
     // 探活成功立即清横幅，不等调度下一轮
     state.allFailed = false;
     state.failStreak = 0;
+    if (state.currentAccountId) clearAuthSuspect(state.currentAccountId);
     if (!state.connectedSince) state.connectedSince = Date.now();
   } else {
     // 探活失败清出口信息，不留旧 IP/地区误导判断
@@ -664,6 +858,24 @@ export function startScheduler() {
         lastRssWarnAt = Date.now();
         log("warn", `Bun 主进程内存 ${state.rssMb}MB 超 200MB 阈值（重启 warp-svc 无效，仅告警）`);
       }
+      // 切回重试到点：自动切回原账号（只复用/恢复备份，绝不重新注册）
+      if (state.retryAccountId && state.retryAt && Date.now() >= state.retryAt) {
+        const retryId = state.retryAccountId;
+        if (retryId === state.currentAccountId) { clearAuthSuspect(retryId); }
+        else {
+          const retryAcc = getAccount(retryId);
+          if (!retryAcc || !retryAcc.enabled) {
+            log("warn", `切回重试账号 id=${retryId} 不存在或已禁用，取消切回计划`);
+            state.retryAccountId = null; state.retryAt = null; state.retryRounds = 0; persistRetry();
+          } else {
+            log("info", `切回重试账号: ${retryAcc.name}（第 ${state.retryRounds + 1} 轮）`);
+            const backOk = await switchAccount(retryId, true, false);
+            if (backOk) { clearAuthSuspect(retryId); state.failStreak = 0; state.allFailed = false; }
+            else scheduleRetry(retryId, state.retryRounds + 1); // switchAccount 内部已回滚容灾账号
+            return;
+          }
+        }
+      }
       const ok = await probe();
       if (ok) { state.failStreak = 0; state.allFailed = false; return; }
       if (switching) return; // 探活期间有人开始切换，本轮不抢
@@ -689,7 +901,7 @@ export function startScheduler() {
         await withWarpLock(async () => {
           await disconnectWarpInner();
           const acc = state.currentAccountId ? getAccount(state.currentAccountId) : undefined;
-          await connectWarpInner(acc || undefined);
+          await connectWarpInner(acc || undefined, { allowRegister: false });
         });
       } else {
         const accounts = listAccounts().filter(a => a.enabled);
@@ -703,8 +915,13 @@ export function startScheduler() {
           }
           state.failStreak = 0;
           recordReconnect(); state.autoRecoveries = reconnectStats24h().count;
+          const prevId = state.currentAccountId;
           log("warn", `容灾切换到账号: ${next.name}`);
-          await switchAccount(next.id);
+          const switched = await switchAccount(next.id, false, false);
+          if (switched && prevId && prevId !== next.id) {
+            // 30 分钟后切回重试原账号；已有切回计划则保留轮数
+            scheduleRetry(prevId, state.retryAccountId === prevId ? state.retryRounds : 0);
+          }
         } else {
           if (Date.now() - lastReconnectAt < 5 * 60 * 1000) {
             log("warn", "单账号重启冷却中（5 分钟内只重启一次），保留失败计数");
@@ -714,8 +931,20 @@ export function startScheduler() {
           lastReconnectAt = Date.now();
           recordReconnect(); state.autoRecoveries = reconnectStats24h().count;
           state.allFailed = true;
-          log("error", "全部账号探活失败，重启 warp 服务后冷却重试");
-          await restartWarp();
+          log("error", "全部账号探活失败，重启 warp 服务后冷却重试（只复用注册）");
+          const restarted = await restartWarp();
+          if (!restarted && state.currentAccountId) {
+            // 单账号无容灾：连续 3 轮重连失败同样标记，手动重新授权处理
+            const rounds = (state.retryAccountId === state.currentAccountId ? state.retryRounds : 0) + 1;
+            state.retryAccountId = state.currentAccountId;
+            state.retryRounds = rounds;
+            state.retryAt = null; // 无容灾可切回，靠调度退避重试复用
+            if (rounds >= 3) {
+              state.authSuspectAccountId = state.currentAccountId;
+              log("warn", `账号 id=${state.currentAccountId} 连续 ${rounds} 轮重连失败，已标记可能需要重新授权`);
+            }
+            persistRetry();
+          }
         }
       }
     } catch (e: any) {
@@ -745,7 +974,7 @@ export async function activateAccount(id: number): Promise<{ ok: boolean; needsA
     const prevId = state.currentAccountId;
     log("info", `启用账号: ${acc.name} (${acc.type})`);
     await disconnectWarpInner();
-    const r = await connectWarpInner(acc, false);
+    const r = await connectWarpInner(acc, { allowRegister: true });
     lastSwitchAt = Date.now();
     if (r.ok) return { ok: true, needsAuth: false, authUrl: "", error: r.warning || "" };
     if (r.needsAuth) {
@@ -757,7 +986,7 @@ export async function activateAccount(id: number): Promise<{ ok: boolean; needsA
       const prev = getAccount(prevId);
       if (prev) {
         await disconnectWarpInner();
-        const back = await connectWarpInner(prev, true);
+        const back = await connectWarpInner(prev, { allowRegister: false });
         if (back.needsAuth) log("error", `回滚到 ${prev.name} 需要重新浏览器授权，已设为待授权，隧道未连接`);
         else log(back.ok ? "warn" : "error", back.ok ? `已回滚到 ${prev.name}` : "回滚也失败，等待调度重试");
       }

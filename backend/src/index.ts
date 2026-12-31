@@ -8,7 +8,7 @@ import * as proxyMod from "./proxy";
 import * as warpMod from "./warp";
 import { buildExitLocation } from "./exit-location";
 import { buildSubscription, SUB_CLIENTS, SUB_CONTENT_TYPE, SUB_FILENAME, type SubClient } from "./subscription";
-import { state, ensureSvc, checkResolvConf, connectWarp, disconnectWarp, restartWarp, switchAccount, startScheduler, probe, submitRegistrationToken, activateAccount, teamCheck, startTrafficSampler, sampleTraffic, warpSvcPid, probeStats, probeDots, reconnectStats } from "./warp";
+import { state, ensureSvc, checkResolvConf, connectWarp, disconnectWarp, restartWarp, switchAccount, startScheduler, probe, submitRegistrationToken, activateAccount, reauthAccount, teamCheck, startTrafficSampler, sampleTraffic, warpSvcPid, probeStats, probeDots, reconnectStats } from "./warp";
 
 function parsePort(name: string, fallback: number): number {
   const raw = process.env[name];
@@ -230,6 +230,8 @@ app.get("/api/status", async (c) => {
     allFailed: state.connected && state.warpOn ? false : state.allFailed,
     rssMb: state.rssMb,
     probeMs: state.probeMs, pendingAccountId: state.pendingAccountId,
+    authSuspectAccountId: state.authSuspectAccountId,
+    retryAccountId: state.retryAccountId, retryAt: state.retryAt, retryRounds: state.retryRounds,
     webPort: WEB_PORT, proxyPort: PROXY_PORT,
   });
 });
@@ -267,6 +269,7 @@ app.get("/api/accounts", async (c) => {
   for (const a of list) {
     out.push({ ...maskAccount(a), current: state.currentAccountId === a.id,
       pending: state.pendingAccountId === a.id && state.currentAccountId !== a.id,
+      authSuspect: state.authSuspectAccountId === a.id,
       teamCheck: a.type === "zero_trust" ? await teamCheck(a) : null });
   }
   return c.json(out);
@@ -324,6 +327,13 @@ app.post("/api/accounts/:id/switch", async (c) => {
   const r = await activateAccount(id);
   return c.json({ ok: r.ok, needsAuth: r.needsAuth, authUrl: r.authUrl, error: r.error || "" });
 });
+app.post("/api/accounts/:id/reauth", async (c) => {
+  const id = parseId(c.req.param("id"));
+  if (id === null) return c.json({ error: "账号 id 不合法" }, 400);
+  if (!getAccount(id)) return c.json({ error: "账号不存在" }, 404);
+  const r = await reauthAccount(id);
+  return c.json({ ok: r.ok, needsAuth: r.needsAuth, authUrl: r.authUrl, error: r.error || "" });
+});
 app.put("/api/accounts/:id", async (c) => {
   const id = parseId(c.req.param("id"));
   if (id === null) return c.json({ error: "账号 id 不合法" }, 400);
@@ -355,6 +365,13 @@ app.delete("/api/accounts/:id", async (c) => {
   if (!getAccount(id)) return c.json({ error: "账号不存在" }, 404);
   const wasCurrent = state.currentAccountId === id;
   db.query("DELETE FROM accounts WHERE id=?").run(id);
+  // 手动删除账号才删该账号自己的配置备份；删失败只记日志不阻塞
+  try { (warpMod as any).deleteRegistrationBackup?.(id); } catch (e: any) { log("error", `删除账号 id=${id} 配置备份失败: ${e?.message || e}`); }
+  if (state.authSuspectAccountId === id) { state.authSuspectAccountId = null; setSetting("auth_suspect_account_id", ""); }
+  if (state.retryAccountId === id) {
+    state.retryAccountId = null; state.retryAt = null; state.retryRounds = 0;
+    setSetting("retry_account_id", ""); setSetting("retry_at", ""); setSetting("retry_rounds", "0");
+  }
   if (state.pendingAccountId === id) { state.pendingAccountId = null; setSetting("pending_account_id", ""); }
   if (wasCurrent) {
     state.currentAccountId = null; setSetting("current_account_id", "");

@@ -32,6 +32,7 @@
         <div class="acc-name"><span class="nm" :title="a.name">{{ a.name }}</span><span class="badge" :class="a.type">{{ TYPE[a.type].label }}</span>
           <span v-if="a.active" class="pill ok hide-m" style="height:22px;font-size:11px"><span class="dot"></span>使用中</span>
           <span v-if="a.pending" class="pill warn" style="height:22px;font-size:11px"><span class="dot"></span>待授权</span>
+          <span v-else-if="a.authSuspect" class="pill warn suspect-pill" style="height:22px;font-size:11px"><span class="dot"></span>可能需要重新授权</span>
         </div>
         <div class="acc-detail mono" :title="a.detail">{{ a.detail }}</div>
         <div v-if="a.type!=='zero'" class="acc-meta"><span class="m-text" :title="a.meta">{{ a.meta }}</span></div>
@@ -44,9 +45,11 @@
             <span>重新检测</span>
           </button>
         </div>
+        <div v-if="retryText(a)" class="acc-retry"><span class="dot"></span>{{ retryText(a) }}</div>
       </div>
       <div class="acc-actions">
-        <button v-if="a.active" class="btn btn-ghost btn-sm" disabled>当前账号</button>
+        <button v-if="a.authSuspect&&!a.pending" class="btn btn-primary btn-sm" :disabled="S.busy" @click="askReauth(a,$event.currentTarget)">重新授权</button>
+        <button v-else-if="a.active" class="btn btn-ghost btn-sm" disabled>当前账号</button>
         <button v-else-if="a.pending" class="btn btn-primary btn-sm" @click="switchAccount(a,$event.currentTarget)">打开授权链接</button>
         <button v-else class="btn btn-primary btn-sm" @click="askSwitch(a,$event.currentTarget)">切换到此账号</button>
         <button class="btn btn-danger btn-sm" @click="deleteAccount(a,$event.currentTarget)">
@@ -59,7 +62,7 @@
 </section>
 </template>
 <script setup>
-import { S, TYPE, IC, teamSummary, recheckAccount, switchAccount, moveAccount, deleteAccount, confirmModal } from '../store.js'
+import { S, TYPE, IC, teamSummary, recheckAccount, switchAccount, reauthAccount, moveAccount, deleteAccount, confirmModal, retryInfo, fmtHM } from '../store.js'
 const trashIcon = IC.trash.replace('<svg','<svg width="14" height="14"')
 function teamTip(a){
   const r=teamSummary(a)
@@ -68,5 +71,19 @@ function teamTip(a){
 function askSwitch(a,btn){
   confirmModal({title:'切换到「'+a.name+'」？',desc:'隧道将断开并以该账号重新连接，代理地址 :'+S.proxyPort+' 不变。',okText:'切换并重连',icon:TYPE[a.type].icon,
     onOk:()=>switchAccount(a,btn)})
+}
+function askReauth(a,btn){
+  if(S.busy)return
+  confirmModal({title:'重新授权「'+a.name+'」？',
+    desc:'该账号多次自动切回重试仍连不上。重新授权将打开 Cloudflare 授权页，完成后把回调链接粘贴回来，隧道随即切换到该账号。',
+    okText:'打开授权页',icon:IC.shield,
+    onOk:()=>reauthAccount(a,btn)})
+}
+/* 自动切回重试只在该账号行低调显示一处；后端清除计划后随轮询消失 */
+function retryText(a){
+  const r=retryInfo.value
+  if(!r||String(r.accountId)!==String(a.id)||a.active)return ''
+  const when=r.at<=S.now?'即将自动切回重试':'将于 '+fmtHM(new Date(r.at))+' 自动切回重试'
+  return when+(r.rounds?' · 已重试 '+r.rounds+' 轮':'')
 }
 </script>

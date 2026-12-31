@@ -43,6 +43,22 @@ function savedTheme(){
 }
 export const conn = computed(()=> S.busy ? 'connecting' : (S.status?.connected ? 'connected' : 'disconnected'))
 export const activeAccount = computed(()=> S.accounts.find(a=>a.active) || null)
+/* 可能需要重新授权：以后端标记为准，前端不留残留——后端清除后轮询即消失 */
+export const authSuspectAccount = computed(()=>{
+  const id=S.status?.authSuspectAccountId
+  if(id!=null&&id!==''){
+    const hit=S.accounts.find(a=>String(a.id)===String(id))
+    if(hit)return hit
+  }
+  return S.accounts.find(a=>a.authSuspect&&!a.pending) || null
+})
+/* 自动切回重试信息：字段缺失/类型不对一律当没有，不崩 */
+export const retryInfo = computed(()=>{
+  const id=S.status?.retryAccountId, at=S.status?.retryAt
+  if(id==null||id===''||typeof at!=='number'||!isFinite(at)||at<=0)return null
+  const rounds=S.status?.retryRounds
+  return {accountId:id,at,rounds:(typeof rounds==='number'&&isFinite(rounds)&&rounds>0)?Math.floor(rounds):0}
+})
 export const proxyAddr = computed(()=> location.hostname + ':' + S.proxyPort)
 
 export async function api(path, opts={}){
@@ -159,7 +175,7 @@ export function logout(){
 export function goPage(name){
   S.page=name; window.scrollTo(0,0)
 }
-let statusSeq=0,accountsSeq=0,lastAccountsAt=0
+let statusSeq=0,accountsSeq=0,lastAccountsAt=0,lastSuspectKey=''
 export async function refreshStatus(){
   const seq=++statusSeq
   try{
@@ -170,7 +186,10 @@ export async function refreshStatus(){
     S.stale=false; S.lastOkAt=Date.now()
     const curId=S.status?.currentAccount?.id??null
     const activeId=S.accounts.find(a=>a.active)?.id??null
-    if(curId!==activeId||Date.now()-lastAccountsAt>15000)refreshAccounts().catch(()=>{})
+    // 重新授权标记/切回计划变化时立即刷账号列表，标记出现与清除都不等 15 秒轮询
+    const suspectKey=String(S.status?.authSuspectAccountId??'')+'|'+String(S.status?.retryAccountId??'')+'|'+String(S.status?.retryAt??'')
+    const suspectChanged=suspectKey!==lastSuspectKey; lastSuspectKey=suspectKey
+    if(curId!==activeId||suspectChanged||Date.now()-lastAccountsAt>15000)refreshAccounts().catch(()=>{})
   }catch(e){
     if(seq===statusSeq&&S.authed)S.stale=true
     throw e
@@ -249,7 +268,8 @@ export function mapAccount(a){
   else if(type==='plus'){ detail='License '+(a.license_key||'••••••'); meta='WARP+ License Key 已保存' }
   else { detail='WARP Free · 自动注册'; meta='无需凭据 · 适合临时备用' }
   return {id:a.id,name:a.name,type,rawType:a.type,detail,meta,
-    active:!!a.current,pending:!!a.pending,enabled:a.enabled!==0,teamCheck:a.teamCheck||null}
+    active:!!a.current,pending:!!a.pending,authSuspect:!!a.authSuspect,
+    enabled:a.enabled!==0,teamCheck:a.teamCheck||null}
 }
 export function teamSummary(a){
   const tc=a.teamCheck
@@ -280,28 +300,41 @@ export async function recheckAccount(a,btn){
   }catch(e){toast('Team 检测失败',e.message,'error')}
   finally{rechecking.delete(a.id);restore()}
 }
-export async function switchAccount(target,btn){
+/* switch / reauth 共用：needsAuth 打开现有 pendingAuth 授权弹窗粘贴回调 */
+function handleAuthResult(target,r,win,{okTitle,failTitle}){
+  if(r&&r.needsAuth&&r.authUrl){
+    S.pendingAuth={accountId:target.id,name:target.name,team:target.detail,authLink:r.authUrl}
+    if(win)win.location.href=r.authUrl
+    S.addType='zero'; S.addOpen=true
+    toast(win?'已打开 Cloudflare 授权链接':'浏览器拦截了新标签页',
+      win?'在新标签页登录确认，完成后把回调链接粘贴回来':'请点弹窗里「重新打开授权链接」',win?'info':'warn')
+  }else if(r&&r.ok){
+    if(win)win.close()
+    toast(okTitle,TYPE[target.type].label+' · 隧道重连完成')
+  }else{
+    if(win)win.close()
+    toast(failTitle,(r&&r.error)||'探活未通，已回滚旧账号','error')
+  }
+}
+async function accountAuthAction(target,btn,{path,label,okTitle,failTitle}){
   if(S.busy)return
-  S.busy=true; const restore=btnLoading(btn,'切换中…')
+  S.busy=true; const restore=btnLoading(btn,label)
   const win=target.type==='zero'?window.open('about:blank','_blank'):null
   try{
-    const r=await api('/api/accounts/'+target.id+'/switch',{method:'POST',body:{},timeout:180000})
-    if(r.needsAuth&&r.authUrl){
-      S.pendingAuth={accountId:target.id,name:target.name,team:target.detail,authLink:r.authUrl}
-      if(win)win.location.href=r.authUrl
-      S.addType='zero'; S.addOpen=true
-      toast(win?'已打开 Cloudflare 授权链接':'浏览器拦截了新标签页',
-        win?'在新标签页登录确认，完成后把回调链接粘贴回来':'请点弹窗里「重新打开授权链接」',win?'info':'warn')
-    }else if(r.ok){
-      if(win)win.close()
-      toast('已切换到 '+target.name,TYPE[target.type].label+' · 隧道重连完成')
-    }else{
-      if(win)win.close()
-      toast('切换失败',r.error||'探活未通，已回滚旧账号','error')
-    }
+    const r=await api(path,{method:'POST',body:{},timeout:180000})
+    handleAuthResult(target,r,win,{okTitle,failTitle})
     refreshAll().catch(()=>{})
-  }catch(e){if(win)win.close();toast('切换失败',e.message,'error')}
+  }catch(e){if(win)win.close();toast(failTitle,e.message,'error')}
   finally{S.busy=false;restore()}
+}
+export function switchAccount(target,btn){
+  return accountAuthAction(target,btn,{path:'/api/accounts/'+target.id+'/switch',label:'切换中…',
+    okTitle:'已切换到 '+target.name,failTitle:'切换失败'})
+}
+/* 手动重新授权：只有用户点击才走，自动流程永不触发 */
+export function reauthAccount(target,btn){
+  return accountAuthAction(target,btn,{path:'/api/accounts/'+target.id+'/reauth',label:'重新授权中…',
+    okTitle:'已重新授权并切换到 '+target.name,failTitle:'重新授权失败'})
 }
 let reordering=false
 export async function moveAccount(id,dir){

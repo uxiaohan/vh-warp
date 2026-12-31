@@ -6,6 +6,14 @@
         <p>当前账号 <b>{{ activeAccount?activeAccount.name:'（无）' }}</b>，局域网设备把代理指向 <b class="mono">{{ proxyAddr }}</b> 即可走 WARP 出口。</p>
       </div>
 
+      <div class="auth-bar" :class="{show:!!authSuspectAccount}" role="alert">
+        <div class="auth-bar-in">
+          <span class="dot"></span>
+          <span class="auth-bar-text">账号 <b>{{ authSuspectAccount?authSuspectAccount.name:'该账号' }}</b> 多次连接失败，可能需要重新授权</span>
+          <button type="button" class="btn btn-sm auth-bar-btn" @click="goPage('accounts')">去账号页</button>
+        </div>
+      </div>
+
       <div class="card hero">
         <div class="hero-grid">
           <div>
@@ -186,7 +194,7 @@
     </template>
 <script setup>
 import { computed, ref, reactive } from 'vue'
-import { S, conn, activeAccount, proxyAddr, TYPE, IC, exitText, fmtHM, fmtHMS, dotLabel,
+import { S, conn, activeAccount, authSuspectAccount, proxyAddr, TYPE, IC, exitText, fmtHM, fmtHMS, dotLabel,
   goPage, warpAction, confirmModal, btnLoading, api, refreshStatus, toast, copyText, probeDots } from '../store.js'
 
 const loc=computed(()=>S.status?.exitLocation||{})
