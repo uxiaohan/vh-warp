@@ -32,7 +32,7 @@ GitHub：[uxiaohan/vh-warp](https://github.com/uxiaohan/vh-warp) · Docker Hub�
 
 ## 🚀 快速开始
 
-镜像发布在 Docker Hub 与 GHCR，标签 `latest` 与每次构建的随机 6 位 hash，任选其一。新建目录写入 `docker-compose.yml`：
+镜像发布在 Docker Hub 与 GHCR，标签 `latest` 始终指向最新构建，每次构建另打一个按构建时间（北京时间）命名的版本标签，如 `2026-01-01_08-16`，任选其一。新建目录写入 `docker-compose.yml`：
 
 ```yaml
 services:

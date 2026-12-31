@@ -13,9 +13,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Generate random 6-char hash tag
+      - name: Generate build time tag
         id: tag
-        run: echo "hash=$(head -c 100 /dev/urandom | sha256sum | cut -c1-6)" >> "$GITHUB_OUTPUT"
+        run: echo "version=$(TZ=Asia/Shanghai date +'%Y-%m-%d_%H-%M')" >> "$GITHUB_OUTPUT"
 
       - uses: docker/setup-qemu-action@v3
 
@@ -41,9 +41,9 @@ jobs:
           push: true
           tags: |
             ghcr.io/${{ github.repository }}:latest
-            ghcr.io/${{ github.repository }}:${{ steps.tag.outputs.hash }}
+            ghcr.io/${{ github.repository }}:${{ steps.tag.outputs.version }}
             uxiaohan/vh-warp:latest
-            uxiaohan/vh-warp:${{ steps.tag.outputs.hash }}
+            uxiaohan/vh-warp:${{ steps.tag.outputs.version }}
 
       - name: Sync Docker Hub description
         uses: peter-evans/dockerhub-description@v4
